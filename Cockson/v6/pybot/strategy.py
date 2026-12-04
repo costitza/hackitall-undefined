@@ -1,0 +1,1153 @@
+"""Strategia botului: licitație, prețuri, aprovizionare, final de joc.
+
+v2 (după comparația cu Dragon):
+- Aprovizionare fără goluri: prima +2 la start, prima crește la furnizorii aglomerați în loc să-i
+  evităm, comenzile se împart pe furnizori, contractele se înlănțuiesc exact (acoperim tick-ul N+2),
+  spre final contractele se termină la T+1 (80% din rest intră în scor), nu comandăm marfă nevandabilă.
+- Fără plafonul de 20 de ticks la contracte: în jocurile lungi folosim durata maximă (cost ~2% în plus,
+  nu 25% ca la 5 ticks).
+- Licitație: ofertă „devreme” (~1,8 s) + ofertă finală calculată din latența măsurată; suma depinde
+  de cât de disputate sunt magazinele (sloturi libere ale echipelor ÷ runde rămase). Când sunt destule
+  magazine pentru toți, licităm selectiv și ieftin; ne asigurăm totuși că umplem ambele sloturi.
+"""
+from __future__ import annotations
+
+import logging
+import math
+import re
+import time
+from dataclasses import dataclass
+
+from client import ApiError, Client
+from model import best_duration, best_price, jround, reservation_price, unit_cost, willing
+from state import GameState
+
+log = logging.getLogger("strategy")
+
+
+@dataclass
+class Config:
+    playing_ticks: int | None = None   # durata jocului (de la organizatori); None = dedusă
+    k: float = 3.0                     # demandElasticityK (default server)
+    dpc: float = 1.5                   # cerere per client (default server)
+    fulfillment_target: float = 0.8
+    fulfillment_reward: float = 0.02
+    rating_delta_scale: float = 0.05
+    cancel_penalty_pct: int = 20
+    # --- licitație
+    bid_confidence: float = 0.55       # ce fracție din valoarea estimată plătim pe un magazin obișnuit
+    bid_confidence_top: float = 0.80   # ... pe unul din topul celor rămase
+    top_quantile: float = 0.30         # ce înseamnă „top”
+    value_efficiency: float = 0.80     # cât din profitul teoretic realizăm efectiv
+    own_fill: float = 0.90             # ce fracție din magazine vor fi deținute
+    max_store_spend_frac: float = 0.65 # plafon total pe magazine, din cash-ul de start
+    reserve_cycles: float = 1.3        # cash păstrat pentru marfă: × un ciclu de contract per magazin
+    snipe_early_ms: int = 1800         # prima ofertă, cu atât înainte de final
+    snipe_final_ms: int = 280          # oferta finală: latența + atât înainte de final
+    snipe_safety_ms: int = 90
+    final_frac_hot: float = 0.85       # oferta finală (× plafon) când magazinele sunt disputate
+    final_frac_cold: float = 0.12      # ... când sunt destule pentru toți
+    open_frac: float = 0.12            # prima ofertă când n-a licitat nimeni (× plafon)
+    push_frac: float = 0.35            # oferta „devreme” pe magazinele dorite (× prețul corect pentru noi)
+    wait_discount: float = 0.5         # cât ne bazăm pe câștigul din rundele următoare (rivalii aleg și ei)
+    default_price_ratio: float = 0.4   # cât din valoare plătește piața, până avem date
+    scarcity_lo: float = 0.6           # sloturi libere ÷ runde rămase sub care e „belșug”
+    scarcity_hi: float = 1.2           # ... peste care e „criză”
+    selectivity: float = 0.4           # în belșug licităm doar pe topul ăsta al magazinelor rămase
+    # --- aprovizionare
+    supply_buffer: float = 0.12        # comandăm cu atât peste vânzările estimate
+    base_premium: int = 1              # +1 peste prețul listat la furnizorii ieftini (activare înaintea altora)
+    first_wave_premium: int = 2        # la tick 0–1 toți se înghesuie la cel mai ieftin
+    premium_max: int = 4
+    congestion_memory: int = 6         # câte ticks ținem minte un furnizor aglomerat
+    spread_penalty: float = 0.6        # cât evităm să comandăm tot de la același furnizor
+    order_margin_min: float = 1.08     # comandăm doar dacă prețul de vânzare > cost unitar × atât
+    cash_buffer: int = 1500
+    keep_frac: float = 0.75            # contract blocat: îl păstrăm cât mai poate livra ≥ atâta din durată
+    stuck_loss_short: float = 0.30     # cât pierdem (din cost) dacă un contract scurt rămâne blocat
+    stuck_loss_long: float = 0.10      # ... unul lung (așteptăm, nu anulăm)
+    long_game_ticks: int = 200         # de aici jocul e „lung”
+    supply_buffer_long: float = 0.30   # stoc de siguranță în jocurile lungi (cozile pot întârzia)
+    live_contract_soft: int = 200      # serverul refuză peste 256 contracte vii: peste atât comandăm mai rar
+    long_spend_frac: float = 0.80      # în jocurile lungi magazinul contează enorm: cheltuim mai mult pe el
+    endgame_ticks: int = 10            # ultimele atâtea ticks: prețul golește stocul (nu mai contează ratingul)
+    # --- ținte (v2): magazinele cele mai profitabile le luăm chiar și scump — ROI-ul e de ~10x
+    target_frac: float = 0.25          # topul ăsta din magazinele hărții (după valoare) sunt „ținte” (~10 din 40)
+    target_conf: float = 0.90          # nu plătim peste atât din valoarea estimată a unei ținte
+    # --- modul „roi” (implicit): două magazine bune la prețul pieței, nu unul scump + unul slab.
+    # Din 9 licitații cu toți boții: locurile 1-5 s-au vândut cu ~42k (mediana), locurile 21-40 cu ~33k,
+    # deși valorează de ~3 ori mai puțin. Randamentul e în a lua DOUĂ magazine din top, nu unul.
+    auction_mode: str = "clasic"       # "clasic" (implicit) sau "roi" (două bune; mai slab în reluare)
+    roi_good_frac: float = 0.30        # „bune” = topul ăsta din toată harta (12 din 40)
+    roi_price_prior: float = 0.43      # prețul așteptat al unui magazin bun (× cash-ul de start), până învățăm
+    roi_working: int = 15000           # cash păstrat la start pentru marfă (vânzările îl refac repede)
+    roi_great: float = 1.30            # magazin excepțional: valoarea ≥ atât × mediana celor bune rămase
+    roi_conf: float = 0.90             # nu plătim peste atât din valoarea estimată
+    roi_final_ms: int = 100            # oferta finală: latența + atât înainte de închidere (Benjamin v6: ~150)
+    roi_bargain_frac: float = 0.70     # cu un loc liber: chilipir doar dacă valorează atât × mediana bunelor rămase
+    roi_jump: float = 1.15             # oferta finală ≥ atât × oferta curentă
+    roi_last_rounds: int = 6           # în ultimele runde luăm cel mai bun magazin rămas, dacă avem loc
+    target_pick: int = 2               # cât mai vin multe ținte, plătim scump doar pe primele atâtea dintre ele
+    reserve_slot_targets: int = 2      # ultimul loc îl ținem pentru o țintă cât mai vin cel puțin atâtea
+    own_working_frac: float = 0.5      # din capitalul de lucru al magazinelor deja deținute păstrăm atât (ele produc și singure)
+    target_over: float = 1.15          # oferta finală pe o țintă = nivelul de închidere al pieței × atât
+    target_reserve: int = 22000        # cash păstrat oricum pentru marfă: sub ~20k la start botul se blochează
+                                       # sute de ticks (contracte mici blocate în coadă, anulate cu -20%)
+    clear_prior: float = 0.45          # nivelul de închidere presupus (× cash-ul de start) până vedem runde
+    # --- umplere: rundele pe care nu licitează nimeni (cu 20 de echipe ~40% din magazine rămân nevândute)
+    filler_cap_frac: float = 0.15      # cel mult atât (× cash-ul de start) pe un magazin de umplere
+    filler_bid: int = 2000             # oferta de bază, la final, când nu licitează nimeni
+    filler_q2: float = 0.25            # cu 2 locuri libere: orice magazin peste percentila asta a valorilor
+    filler_q1: float = 0.40            # cu 1 loc liber (și ținta deja luată / nicio țintă rămasă)
+    # --- stări de licitație
+    regime_window: int = 6             # câte runde închise recente privim
+    belsug_unsold: float = 0.5         # „belșug”: cel puțin atâtea din ele au rămas fără câștigător
+    belsug_q2: float = 0.15            # ... atunci umplem mai ușor (percentila minimă, 2 locuri libere)
+    belsug_q1: float = 0.30            # ... și cu 1 loc liber
+    # --- prețuri și rating
+    undercut: float = 0.03             # (nefolosit din v4: prețul ține cont direct de valoarea ratingului)
+    stockout_penalty: float = 0.05     # stockoutPenaltyScale (default server)
+    rating_horizon: float = 0.6        # ce parte din ticks rămase contăm că ține câștigul de rating
+
+
+class Strategy:
+    def __init__(self, cfg: Config, client: Client, state: GameState):
+        self.cfg = cfg
+        self.c = client
+        self.s = state
+        self.max_dur: int | None = None          # limita reală de durată a contractelor (aflată în PLAYING)
+        self.current_price: dict[int, int] = {}  # storeId -> prețul setat acum
+        self.price_used: dict[int, int] = {}     # storeId -> prețul folosit în tick-ul abia simulat
+        self.zone_avg: dict[int, float] = {}     # storeId -> media de preț estimată a concurenței
+        self.sold: dict[int, int] = {}           # storeId -> vânzări în ultimul tick
+        # aprovizionare
+        self.bump: dict[int, int] = {}           # supplierId -> primă suplimentară după congestie
+        self.congested_at: dict[int, int] = {}   # supplierId -> ultimul tick cu un contract blocat
+        self.cancelled: set[int] = set()
+        self.ordered_now: dict[int, int] = {}
+        self.stuck_rate: dict[int, float] = {}   # supplierId -> cât de des ne rămân contractele în coadă
+        self.outcome_seen: set[int] = set()
+        self.rating_speed: dict[int, float] = {} # storeId -> viteza ratingului (EMA pe tick)
+        # licitație
+        self.bid_blocked_until = 0.0
+        self.last_bid_at = 0.0
+        self.shots: dict[int, dict] = {}         # roundId -> {"early": bool, "final": int}
+        self.rival_cash: dict[str, int] = {}     # echipă -> sold (din clasamentul public)
+        self.rivals_at = 0.0
+        self.seen_closed: set[int] = set()
+        self.price_ratios: list[float] = []      # preț plătit ÷ valoarea estimată, pe magazinele vândute
+        self.clear_prices: list[int] = []        # prețurile absolute la care s-au închis rundele
+        self.target_set: set[str] | None = None  # cele mai bune magazine din toată harta (fixate la început)
+        self.regime = "normal"                   # starea licitației: normal / belșug / goana
+        self.bidders_seen: set[str] = set()      # echipele pe care le-am văzut licitând măcar o dată
+        self.start_cash = 0
+
+    # =============================================================== utilitare
+    @property
+    def T(self) -> int:
+        """Numărul total de ticks din PLAYING."""
+        return max(self.base_T(), self.s.tick + 2)   # jocul încă merge după estimare: o prelungim din mers
+
+    def base_T(self) -> int:
+        """Durata jocului: din --playing-ticks dacă se potrivește cu limita de contract măsurată, altfel din limită.
+
+        Serverul limitează contractele la floor(durată × fracție); la noi fracția e 0.1 (implicit în server: 1.0).
+        O limită d înseamnă deci un joc de 10·d … 10·d+9 tick-uri (sau exact d la fracția 1.0).
+        """
+        c, d = self.cfg.playing_ticks, self.max_dur
+        if not d:
+            return c or 50
+        if c and (c == d or 10 * d <= c <= 10 * d + 9):
+            return c
+        if c and d > c:
+            return d                                 # limita nu poate depăși jocul: fracția e ~1.0
+        return 10 * d                                # varianta prudentă: încheiem jocul curat puțin mai devreme
+
+    def cap_duration(self) -> int:
+        return self.max_dur or max(2, int(self.T * 0.1))
+
+    @property
+    def long_game(self) -> bool:
+        return self.T >= self.cfg.long_game_ticks
+
+    def R(self) -> float:
+        return reservation_price(self.s.suppliers, self.cfg.k) if self.s.suppliers else 0.0
+
+    def min_listed(self) -> int:
+        return min((sp["pricePerUnit"] for sp in self.s.suppliers), default=1)
+
+    def refresh_suppliers(self):
+        try:
+            self.s.suppliers = self.c.suppliers() or self.s.suppliers
+        except ApiError as e:
+            log.warning("GET /suppliers a eșuat: %s", e)
+
+    # =============================================================== LICITAȚIE
+    def store_value(self, name: str) -> tuple[float, float]:
+        """(profit estimat pe tot jocul, cash pentru un ciclu de contracte la acest magazin)."""
+        s, cfg = self.s, self.cfg
+        R = self.R()
+        if R <= 0:
+            return 0.0, 0.0
+        n_stores = max(1, len(s.store_info))
+        n_zones = max(1, len(s.zone_pop))
+        max_stores = int(s.auction_settings.get("maxStoresPerTeam") or 2)
+        teams = max(1, len(s.roster) or s.roster_size or 20)
+        own_prob = min(1.0, teams * max_stores * cfg.own_fill / n_stores)
+        # Din rundele închise învățăm câte magazine se vând de fapt (cu 20 de echipe au rămas ~40% nevândute);
+        # cele închise fără câștigător nu mai concurează niciodată cu noi.
+        sold, dead = self.auction_outcomes()
+        closed_n = len(sold) + len(dead)
+        own_prob = (len(sold) + 5 * own_prob) / (closed_n + 5)
+        known = [z for z in s.store_zones.values() if z]
+        zones_per_store = sum(len(z) for z in known) / len(known) if known else 1.2
+        members_avg = max(1.0, zones_per_store * n_stores / n_zones)
+        all_known = len(known) >= 0.9 * n_stores
+        zones = s.store_zones.get(name) or []
+        pool = 0.0
+        if zones:
+            for z in zones:
+                # Concurenții din zonă: magazinele deja cumpărate de alții contează sigur, cele nevândute
+                # doar cu probabilitatea de a fi cumpărate; magazinele încă necunoscute, estimate din medie.
+                others = [n for n, zs in s.store_zones.items() if z in zs and n != name and n not in dead]
+                owned_by_rivals = sum(1 for n in others if (s.store_info.get(n) or {}).get("owner") or n in sold)
+                unsold = len(others) - owned_by_rivals
+                unknown = 0.0 if all_known else max(0.0, members_avg - 1 - len(others))
+                mine = sum(1 for n in others if (s.store_info.get(n) or {}).get("owner") == s.team_name)
+                expected = 1.0 + owned_by_rivals + (unsold + unknown) * own_prob
+                share = 1.0 / expected
+                if mine:
+                    # Magazinul nou ar lua clienți și de la al nostru din zonă: contează doar câștigul net.
+                    share = (mine + 1) / expected - mine / max(1.0, expected - 1.0)
+                pool += s.zone_pop.get(z, 0) * cfg.dpc * max(0.0, share)
+        else:  # zonele magazinului nu sunt încă cunoscute: folosim media
+            avg_pop = sum(s.zone_pop.values()) / n_zones if s.zone_pop else 0
+            pool = avg_pop * zones_per_store * cfg.dpc / (1.0 + (members_avg - 1) * own_prob)
+        cap = self.cap_duration()
+        offer = self.min_listed() + cfg.base_premium
+        cost = offer * cap / max(1, cap - 1)
+        if R <= cost:
+            return 0.0, 0.0
+        p = (R + cost) / 2.0
+        sales = pool * (1.0 - p / R)
+        profit_tick = (p - cost) * sales
+        shelf = s.store_shelf.get(name) or 0
+        if shelf and sales > shelf:
+            profit_tick *= shelf / sales
+            sales = shelf
+        value = profit_tick * max(0, self.T - 2) * cfg.value_efficiency
+        working = sales * offer * min(cap, 10)
+        return value, working
+
+    def effective(self, v: float) -> float:
+        """Valoarea plafonată la cât poate plăti realist o echipă (cash-ul de start × fracția de licitație)."""
+        start = self.start_cash or int((self.s.auction_settings or {}).get("startingBalance") or 100_000)
+        frac = self.cfg.long_spend_frac if self.long_game else self.cfg.max_store_spend_frac
+        return min(v, start * frac)
+
+    def update_regime(self, max_stores: int, slots: int, rounds_left: int, open_rounds: list[dict]):
+        """Starea licitației, din ce s-a întâmplat în rundele recente.
+
+        belșug — multe runde se închid fără câștigător: magazinele se iau ieftin, umplem mai ușor.
+        goana  — rivalii activi (cei văzuți licitând) au, cu noi, mai multe locuri libere decât runde rămase:
+                 fiecare rundă va fi disputată și prețurile urcă spre final (Dragonii au dat 72k pe ultimele 3);
+                 nu mai așteptăm ceva mai bun.
+        """
+        s, cfg = self.s, self.cfg
+        for r in s.rounds.values():
+            if r.get("currentLeader") and r["currentLeader"] not in ("?", s.team_name):
+                self.bidders_seen.add(r["currentLeader"])
+        closed = sorted((r for r in s.rounds.values() if r.get("status") == "CLOSED"),
+                        key=lambda r: int(r["roundId"]))[-cfg.regime_window:]
+        unsold = sum(1 for r in closed if not r.get("currentLeader"))
+        free = self.rival_free_slots(max_stores, open_rounds)
+        active = {n: f for n, f in free.items() if n in self.bidders_seen} if self.bidders_seen else free
+        demand = sum(active.values()) + max(0, slots)
+        new = "normal"
+        if slots > 0 and rounds_left > 0 and demand >= rounds_left and len(closed) >= 3:
+            new = "goana"
+        elif len(closed) >= 3 and unsold >= cfg.belsug_unsold * len(closed):
+            new = "belșug"
+        if new != self.regime:
+            log.info("Licitația trece în starea „%s” (runde rămase %d, locuri libere active %d, nevândute recent %d/%d)",
+                     new, rounds_left, demand, unsold, len(closed))
+            self.regime = new
+
+    def is_filler(self, name: str, value: float, values: dict, slots: int, remaining: list[str]) -> bool:
+        """Merită să luăm ieftin magazinul ăsta dacă nu-l vrea nimeni?
+
+        Cu 2 locuri libere: da, dacă nu e printre cele mai slabe (al doilea loc rămâne pentru o țintă).
+        Cu 1 loc liber: doar dacă avem deja o țintă sau nu mai vine nicio țintă, și magazinul e cel puțin mediu.
+        """
+        cfg, s = self.cfg, self.s
+        if slots <= 0 or not values:
+            return False
+        vals = sorted(v[0] for v in values.values())
+        q = lambda f: vals[min(len(vals) - 1, int(f * len(vals)))]
+        belsug = self.regime == "belșug"
+        if slots >= 2:
+            return value >= q(cfg.belsug_q2 if belsug else cfg.filler_q2)
+        tset = self.target_set or set()
+        mine = {n for _, n in s.my_stores()}
+        have_target = bool(mine & tset)
+        targets_left = any(n in tset for n in remaining if n != name)
+        return (have_target or not targets_left) and value >= q(cfg.belsug_q1 if belsug else cfg.filler_q1)
+
+    def auction_outcomes(self) -> tuple[set[str], set[str]]:
+        """(magazine vândute, magazine închise fără niciun câștigător) din rundele închise."""
+        sold, unsold = set(), set()
+        for r in self.s.rounds.values():
+            if r.get("status") != "CLOSED":
+                continue
+            name = r.get("storeName")
+            if r.get("currentLeader") or (self.s.store_info.get(name) or {}).get("owner"):
+                sold.add(name)
+            else:
+                unsold.add(name)
+        return sold, unsold
+
+    def scarcity(self, max_stores: int, my_slots: int, rounds_left: int) -> float:
+        """0 = destule magazine pentru toți (licităm ieftin), 1 = mai multă cerere decât magazine."""
+        s, cfg = self.s, self.cfg
+        rivals = [n for n in s.roster if n != s.team_name]
+        owned: dict[str, int] = {}
+        for info in s.store_info.values():
+            if info.get("owner"):
+                owned[info["owner"]] = owned.get(info["owner"], 0) + 1
+        rival_slots = sum(max(0, max_stores - owned.get(n, 0)) for n in rivals) if rivals else 40
+        rho = (rival_slots + my_slots) / max(1, rounds_left)
+        return min(1.0, max(0.0, (rho - cfg.scarcity_lo) / max(1e-6, cfg.scarcity_hi - cfg.scarcity_lo)))
+
+    def auction_step(self):
+        s, cfg = self.s, self.cfg
+        now = time.monotonic()
+        settings = s.auction_settings or {}
+        cooldown = (int(settings.get("bidCooldownMs") or 500) + 15) / 1000.0
+        if now < self.bid_blocked_until or now - self.last_bid_at < cooldown:
+            return
+        if s.balance > self.start_cash:
+            self.start_cash = s.balance           # cash-ul de start se primește la începutul licitației
+        max_stores = int(settings.get("maxStoresPerTeam") or 2)
+        min_bid = int(settings.get("minBid") or 1)
+        max_bid = int(settings.get("maxBid") or 1_000_000)
+        dur_ms = 1000 * int(settings.get("roundDurationSeconds") or 10)
+
+        owned = len(s.my_stores())
+        open_rounds = [r for r in s.rounds.values() if r.get("status") == "OPEN"]
+        leading = [r for r in open_rounds if r.get("currentLeader") == s.team_name]
+        slots = max_stores - owned - len(leading)
+        if slots <= 0 or not open_rounds:
+            return
+        leading_total = sum(int(r.get("currentHighBid") or 0) for r in leading)
+        spent = max(0, self.start_cash - s.balance)
+        spend_frac = cfg.long_spend_frac if self.long_game else cfg.max_store_spend_frac
+        store_budget = spend_frac * (self.start_cash or s.balance) - spent - leading_total
+
+        values = {name: self.store_value(name) for name in s.store_info}
+        works = sorted((w for _, w in values.values()), reverse=True)
+        typical_work = works[len(works) // 3] if works else 10_000
+        # În jocurile lungi banii de marfă se refac repede din vânzări: păstrăm o rezervă mai mică.
+        reserve = cfg.reserve_cycles * (0.6 if self.long_game else 1.0)
+        cash_avail = s.balance - leading_total - reserve * typical_work * max_stores
+
+        closed = {r.get("storeName") for r in s.rounds.values() if r.get("status") != "OPEN"}
+        remaining = [n for n, info in s.store_info.items() if not info.get("owner") and n not in closed]
+        remaining_vals = sorted((values[n][0] for n in remaining), reverse=True)
+        rounds_left = len(remaining)
+        # Trebuie să umplem sloturile: dacă au rămas prea puține runde, licităm pe tot ce vine.
+        must_fill = rounds_left <= slots + 1
+        desperate = owned + len(leading) == 0 and rounds_left <= max(4, slots)
+        scarcity = self.scarcity(max_stores, slots, rounds_left)
+        final_frac = cfg.final_frac_cold + (cfg.final_frac_hot - cfg.final_frac_cold) * scarcity
+        if must_fill or desperate:
+            final_frac = max(final_frac, cfg.final_frac_hot)
+
+        self.refresh_rivals(now)
+        self.learn_prices(values)
+        ratio = self.price_ratio()                       # cât din valoarea efectivă plătește piața, în medie
+        rival_slots = self.rival_free_slots(max_stores, open_rounds)
+
+        self.update_regime(max_stores, slots, rounds_left, open_rounds)
+
+        rtt90 = self.c.latency.pct(0.9, 120.0)
+        rtt50 = self.c.latency.pct(0.5, 80.0)
+        server_now = s.server_now_ms() + rtt50 / 2.0
+        final_window = cfg.snipe_final_ms + rtt90 + cfg.snipe_safety_ms
+        early_window = min(cfg.snipe_early_ms, max(final_window + 600, dur_ms * 0.6))
+
+        if cfg.auction_mode == "roi":
+            self.roi_step(values, remaining, slots, leading_total, open_rounds, rival_slots, min_bid, max_bid,
+                          server_now, rtt90, cooldown, dur_ms, must_fill or desperate)
+            return
+
+        cands = []
+        for r in open_rounds:
+            if r.get("currentLeader") == s.team_name:
+                continue
+            name = r.get("storeName")
+            if r.get("zoneNames") and name not in s.store_zones:
+                s.store_zones[name] = list(r["zoneNames"])
+            value = self.store_value(name)[0]
+            filler = self.is_filler(name, value, values, slots, remaining) and not (desperate or must_fill)
+            skip_normal = False
+            # goana: magazinele rămase se vor lua toate, deci nu mai așteptăm unul mai bun (peste mediană)
+            goana_take = self.regime == "goana" and bool(remaining_vals)                 and value >= remaining_vals[len(remaining_vals) // 2] - 1e-6
+            if not (desperate or must_fill or goana_take) and scarcity < 0.5 and remaining_vals:
+                # belșug: luăm doar dintre cele mai bune rămase, vin oricum altele ieftine
+                k = max(slots, int(len(remaining_vals) * cfg.selectivity)) - 1
+                if value < remaining_vals[min(k, len(remaining_vals) - 1)] - 1e-6:
+                    if not filler:
+                        continue
+                    skip_normal = True
+            top_cut = remaining_vals[max(0, int(len(remaining_vals) * cfg.top_quantile) - 1)] if remaining_vals else 0
+            conf = cfg.bid_confidence_top if value >= top_cut else cfg.bid_confidence
+            # Primul slot: pe un magazin de top dintr-un joc lung acceptăm o parte mai mare din buget,
+            # al doilea magazin vine oricum mai ieftin spre finalul licitației (2 magazine per echipă).
+            first_share = 0.8 if (self.long_game and value >= top_cut) else 0.6
+            budget = store_budget if slots == 1 else store_budget * first_share
+            avail = cash_avail
+            if desperate or must_fill:
+                conf = max(conf, 1.4 if desperate else 1.0)
+                budget = max(budget, 0.85 * s.balance - leading_total)
+                avail = max(avail, 0.85 * s.balance - leading_total)
+            cap = int(min(value * conf, budget, avail, max_bid, s.balance - leading_total))
+            # Merită acum sau așteptăm? Comparăm cu ce am câștiga probabil din rundele următoare.
+            wait = 0.0
+            if not (desperate or must_fill or goana_take):
+                # Profitul net al unui magazin viitor = valoarea lui − prețul de piață. Prețul e plafonat
+                # de cash (valoarea efectivă), nu proporțional cu valoarea: într-un joc lung un magazin cu
+                # 2 zone valorează mult peste unul cu o zonă, dar costă aproape la fel.
+                future = sorted((max(0.0, values[n][0] - ratio * self.effective(values[n][0])) * cfg.wait_discount
+                                 for n in remaining if n != name), reverse=True)
+                wait = future[slots - 1] if len(future) >= slots else 0.0
+                cap = min(cap, int(value - wait))
+            # Ținte: cele mai profitabile magazine rămase. Le vrem chiar și scump (diferența de profit
+            # pe tot jocul e de zeci de ori mai mare decât diferența de preț), păstrând bani de marfă.
+            target = False
+            if self.target_set is None and s.store_info                     and sum(1 for n in s.store_info if s.store_zones.get(n)) >= 0.9 * len(s.store_info):
+                # Ținta se fixează o dată, din TOATĂ harta (zonele vin din storeIds): altfel, spre finalul
+                # licitației, „topul celor rămase” ajunge să includă magazine mediocre plătite scump.
+                kt0 = math.ceil(cfg.target_frac * len(s.store_info))
+                self.target_set = set(sorted(values, key=lambda n: -values[n][0])[:kt0])
+                log.info("Ținte (%d): %s", kt0, ", ".join(sorted(self.target_set)))
+            have_target = bool({n for _, n in s.my_stores()} & (self.target_set or set()))
+            if not (desperate or must_fill or have_target) and remaining_vals and name in (self.target_set or ()):
+                kt = max(slots, math.ceil(cfg.target_frac * len(s.store_info)))
+                target = value >= remaining_vals[min(kt, len(remaining_vals)) - 1] - 1e-6
+                # Devreme, cât mai vin multe ținte, plătim scump doar pe cele mai bune dintre ele: o țintă
+                # mediocră luată în runda 1 ne închide locul pentru cele de top, care vin mai târziu și mai ieftin.
+                rem_t = sorted((values[n][0] for n in remaining if n in self.target_set), reverse=True)
+                if target and len(rem_t) > cfg.target_pick + 1:
+                    target = value >= rem_t[cfg.target_pick - 1] - 1e-6
+            # Ultimul loc liber rămâne pentru o țintă cât timp mai vin ținte (în afară de goană / final).
+            if (slots == 1 and not target and not have_target and self.target_set and not (desperate or must_fill)
+                    and sum(1 for n in remaining if n in self.target_set and n != name) >= cfg.reserve_slot_targets):
+                continue
+            targets_after = [n for n in remaining if n in (self.target_set or ()) and n != name]
+            if (not target and not have_target and len(targets_after) >= cfg.reserve_slot_targets
+                    and not (desperate or must_fill)):
+                # Un magazin obișnuit cumpărat devreme nu are voie să mănânce banii unei ținte: altfel ajungem
+                # la țintele de top cu ~35k, când ele se vând cu 42-45k.
+                need = cfg.target_over * self.clear_level() + max(cfg.target_reserve,
+                                                                  max(values[n][1] for n in targets_after))
+                cap = min(cap, int(s.balance - leading_total - need))
+            if target:
+                # O singură țintă mare: plafonul vine din cash, nu dintr-un procent fix. Păstrăm doar banii
+                # de marfă ai magazinului ăstuia (+ o parte din ai celor deținute deja).
+                own_working = sum(values[n][1] for _, n in s.my_stores() if n in values)
+                reserve = max(cfg.target_reserve, values[name][1] + cfg.own_working_frac * own_working)
+                tcap = min(value * cfg.target_conf,
+                           s.balance - leading_total - reserve,
+                           value - wait,          # tot trebuie să bată ce am câștiga așteptând (contează în jocuri scurte)
+                           max_bid)
+                cap = max(cap, int(tcap))
+            # Umplere: un magazin pe care altfel nu l-am licita, dar care merită luat ieftin dacă nu-l vrea nimeni.
+            fill_only = False
+            high = int(r.get("currentHighBid") or 0)
+            if filler and not target and (skip_normal or cap < max(min_bid, high + 1)):
+                start = self.start_cash or s.balance
+                cap, fill_only = int(min(start * cfg.filler_cap_frac, value * 0.5)), True
+            elif skip_normal:
+                continue
+            if self.long_game and not (desperate or must_fill):
+                # în orice caz rămânem cu bani de marfă: un magazin fără marfă nu produce nimic
+                cap = min(cap, int(s.balance - leading_total - cfg.target_reserve))
+            if cap < max(min_bid, high + 1):
+                continue
+            # Cât poate oferi cel mai bogat rival care mai are loc (nu contează cel care conduce deja).
+            ceiling = max((self.rival_cash.get(n, math.inf) for n, free in rival_slots.items()
+                           if free > 0 and n != r.get("currentLeader")), default=0)
+            left = int(r["endsAtEpochMs"]) - server_now
+            cands.append((value - high, r, cap, high, left, ceiling, value >= top_cut, value - wait, target,
+                          fill_only))
+        cands.sort(key=lambda x: -x[0])
+        level = self.clear_level()
+        for idx, (_, r, cap, high, left, ceiling, wanted, fair, target, filler) in enumerate(cands[:slots]):
+            rid = int(r["roundId"])
+            sh = self.shots.setdefault(rid, {"early": False, "final": 0})
+            if left < rtt90 / 2.0 + 25:
+                continue                                    # oferta n-ar mai ajunge la timp
+            step = max(50, int(high * 0.06))
+            stagger = idx * cooldown * 1000.0               # runde paralele: câte o ofertă la un cooldown
+            if filler:
+                if not (left <= final_window + stagger and sh["final"] < 3):
+                    continue                                # umplerea: doar la final, fără să ne arătăm
+                amount, kind = min(cap, max(cfg.filler_bid, high + step, min_bid)), "umplere"
+            elif target and left <= cfg.roi_final_ms + rtt90 + 40 + stagger and sh["final"] < 3:
+                # O singură șansă reală, cât mai aproape de închidere (Benjamin v6 oferă la ~150 ms și sare
+                # cu ~18%): oferim decisiv peste oferta curentă și peste prețul obișnuit al unui magazin bun.
+                amount = min(cap, max(high + step, int(cfg.roi_jump * high), int(cfg.target_over * level)))
+                kind = "țintă"
+            elif target and left <= final_window + stagger:
+                continue                                    # așteptăm momentul ofertei finale pe țintă
+            elif left <= final_window + stagger and sh["final"] < 3:
+                amount, kind = min(cap, max(high + step, int(final_frac * cap))), "final"
+            elif not sh["early"] and left <= early_window + stagger:
+                amount = min(cap, max(min_bid, int(cfg.open_frac * cap)) if high == 0 else high + step)
+                kind = "early"
+                if wanted and not target:
+                    # „Împingem” prețul doar la magazinele pe care le vrem oricum și doar până la o sumă
+                    # la care ar fi tot o afacere bună: dacă nu ne depășește nimeni, câștigăm ieftin.
+                    amount = min(cap, max(amount, int(cfg.push_frac * min(cap, fair))))
+                    kind = "push"
+            else:
+                continue
+            # Niciun rival cu loc liber nu poate oferi peste soldul lui: nu plătim mai mult decât trebuie.
+            if ceiling < math.inf:
+                amount = min(amount, max(ceiling, high) + 1)
+            amount = max(amount, high + 1, min_bid)
+            if amount > cap:
+                continue
+            if self.place_bid(r, amount, cap, kind, left):
+                if kind in ("final", "țintă", "umplere"):
+                    sh["final"] += 1
+                else:
+                    sh["early"] = True
+            return                                          # o singură încercare per cooldown
+
+    def good_set(self, values: dict) -> set[str]:
+        """Magazinele „bune”: topul hărții după valoare, fixat o dată ce știm zonele (aproape) tuturor."""
+        s = self.s
+        if self.target_set is None and s.store_info and \
+                sum(1 for n in s.store_info if s.store_zones.get(n)) >= 0.9 * len(s.store_info):
+            k = max(4, math.ceil(self.cfg.roi_good_frac * len(s.store_info)))
+            self.target_set = set(sorted(values, key=lambda n: -values[n][0])[:k])
+            log.info("Magazine bune (%d): %s", k, ", ".join(sorted(self.target_set, key=lambda n: -values[n][0])))
+        return self.target_set or set()
+
+    def good_price(self, good: set[str]) -> float:
+        """Cât se plătește de obicei pe un magazin bun: mediana rundelor închise pe magazine bune (apriori)."""
+        start = self.start_cash or 100_000
+        xs = sorted(int(r.get("currentHighBid") or 0) for r in self.s.rounds.values()
+                    if r.get("status") == "CLOSED" and r.get("storeName") in good
+                    and r.get("currentLeader") not in (None, self.s.team_name) and r.get("currentHighBid"))
+        prior = self.cfg.roi_price_prior * start
+        if len(xs) < 3:
+            return prior
+        med = xs[len(xs) // 2]
+        return (3 * prior + len(xs) * med) / (3 + len(xs))
+
+    def roi_step(self, values, remaining, slots, leading_total, open_rounds, rival_slots, min_bid, max_bid,
+                 server_now, rtt90, cooldown, dur_ms, forced):
+        """Două magazine bune la prețul pieței.
+
+        * cu 2 locuri: pe un magazin bun oferim cât ne lasă bani și de al doilea (cash − marfă − prețul unui bun);
+          un magazin excepțional (mult peste celelalte bune rămase) îl luăm și scump, al doilea vine ieftin;
+        * cu 1 loc: pe un magazin bun, tot ce avem în afară de banii de marfă;
+        * magazine obișnuite: doar dacă nu mai vin destule bune sau suntem în ultimele runde;
+        * o singură ofertă, la final, direct la plafon (rivalii nu mai pot răspunde, cooldown 500 ms).
+        """
+        s, cfg = self.s, self.cfg
+        good = self.good_set(values)
+        if not good:
+            return
+        p_good = self.good_price(good)
+        reserve = cfg.roi_working + 0.5 * sum(values[n][1] for _, n in s.my_stores() if n in values)
+        rounds_left = len(remaining)
+        final_window = cfg.roi_final_ms + rtt90 + 40
+        cands = []
+        for r in open_rounds:
+            if r.get("currentLeader") == s.team_name:
+                continue
+            name = r.get("storeName")
+            if r.get("zoneNames") and name not in s.store_zones:
+                s.store_zones[name] = list(r["zoneNames"])
+            value, _ = values.get(name) or self.store_value(name)
+            good_after = sorted((values[n][0] for n in remaining if n in good and n != name), reverse=True)
+            free = s.balance - leading_total - reserve
+            late = forced or rounds_left <= cfg.roi_last_rounds + slots or len(good_after) < slots
+            if name in good:
+                kind = "bun"
+                if slots >= 2 and len(good_after) >= 2:
+                    med = good_after[len(good_after) // 2]
+                    if value >= cfg.roi_great * med:
+                        kind, cap = "excepțional", free - cfg.filler_bid * 2      # al doilea: unul ieftin
+                    else:
+                        cap = free - p_good                                       # rămân bani de un al doilea bun
+                else:
+                    cap = free
+                cap = min(cap, value * cfg.roi_conf)
+            elif late:
+                kind, cap = "rămas", min(max(free, cfg.filler_bid * 3), value * cfg.roi_conf)
+            elif len(good_after) < 2 * slots or value >= cfg.roi_bargain_frac * good_after[len(good_after) // 2]:
+                # chilipir: nimeni nu-l vrea, îl luăm pe nimic (banii pentru magazinele bune rămân aproape întregi)
+                kind, cap = "chilipir", cfg.filler_bid * 2
+            else:
+                continue
+            cap = int(min(cap, max_bid, s.balance - leading_total))
+            high = int(r.get("currentHighBid") or 0)
+            if cap < max(min_bid, high + 1):
+                continue
+            ceiling = max((self.rival_cash.get(n, math.inf) for n, f in rival_slots.items()
+                           if f > 0 and n != r.get("currentLeader")), default=0)
+            left = int(r["endsAtEpochMs"]) - server_now
+            cands.append((value, r, cap, high, left, ceiling, kind))
+        cands.sort(key=lambda x: -x[0])
+        for idx, (value, r, cap, high, left, ceiling, kind) in enumerate(cands[:slots]):
+            rid = int(r["roundId"])
+            sh = self.shots.setdefault(rid, {"early": False, "final": 0})
+            stagger = idx * cooldown * 1000.0
+            if left < rtt90 / 2.0 + 25 or left > final_window + stagger or sh["final"] >= 2:
+                continue
+            step = max(50, int(high * 0.06))
+            if kind == "chilipir":
+                amount = max(cfg.filler_bid, high + step)
+            else:
+                # peste ce e acum și peste prețul obișnuit al unui magazin bun, fără să sărim direct la plafon
+                amount = max(high + step, int(cfg.roi_jump * high), int(p_good) if kind != "rămas" else 0)
+            if ceiling < math.inf:
+                amount = min(amount, max(ceiling, high) + 1)  # niciun rival cu loc nu poate plăti mai mult
+            amount = max(amount, high + 1, min_bid)
+            if amount > cap:
+                continue
+            if self.place_bid(r, amount, cap, kind, left):
+                sh["final"] += 1
+            return
+
+    def refresh_rivals(self, now: float):
+        """Soldul fiecărei echipe (clasament public). O echipă nu poate oferi mai mult decât are."""
+        if now - self.rivals_at < 0.5:
+            return
+        self.rivals_at = now
+        try:
+            rows = self.c.leaderboard() or []
+        except ApiError:
+            return
+        if isinstance(rows, dict):
+            rows = rows.get("leaderboard") or rows.get("entries") or []
+        self.rival_cash = {e["teamName"]: int(e.get("balance") or 0) for e in rows
+                           if e.get("teamName") and e["teamName"] != self.s.team_name}
+
+    def rival_free_slots(self, max_stores: int, open_rounds: list[dict]) -> dict[str, int]:
+        owned: dict[str, int] = {}
+        for info in self.s.store_info.values():
+            if info.get("owner"):
+                owned[info["owner"]] = owned.get(info["owner"], 0) + 1
+        for r in open_rounds:                     # cine conduce o rundă deschisă are un loc ocupat
+            if r.get("currentLeader"):
+                owned[r["currentLeader"]] = owned.get(r["currentLeader"], 0) + 1
+        names = set(self.s.roster or []) | set(self.rival_cash)
+        return {n: max(0, max_stores - owned.get(n, 0)) for n in names if n != self.s.team_name}
+
+    def learn_prices(self, values: dict):
+        """Câte procente din valoarea estimată s-au plătit pe magazinele deja vândute."""
+        for rid, r in self.s.rounds.items():
+            if rid in self.seen_closed or r.get("status") != "CLOSED":
+                continue
+            self.seen_closed.add(rid)
+            v = self.effective(values.get(r.get("storeName"), (0, 0))[0])
+            price = int(r.get("currentHighBid") or 0)
+            if r.get("currentLeader") and v > 0 and price > 0:
+                self.price_ratios.append(min(1.5, price / v))
+            if r.get("currentLeader") and price > 0:
+                self.clear_prices.append(price)
+
+    def clear_level(self) -> float:
+        """Cât se plătește pe un magazin disputat: percentila 80 din rundele închise (apriori până avem 3)."""
+        start = self.start_cash or int((self.s.auction_settings or {}).get("startingBalance") or 100_000)
+        prior = self.cfg.clear_prior * start
+        xs = sorted(self.clear_prices[-15:])
+        if len(xs) < 3:
+            return max([prior] + xs)
+        return xs[min(len(xs) - 1, int(0.8 * len(xs)))]
+
+    def price_ratio(self) -> float:
+        xs = sorted(self.price_ratios[-12:])
+        return xs[len(xs) // 2] if xs else self.cfg.default_price_ratio
+
+    def place_bid(self, r: dict, amount: int, cap: int, kind: str, left: float) -> bool:
+        self.last_bid_at = time.monotonic()
+        try:
+            self.c.bid(r["roundId"], amount)
+            log.info("BID %-5s %s: %d (max %d, high %s, ~%.0f ms rămase, zone %s)", kind, r["storeName"],
+                     amount, cap, r.get("currentHighBid"), left, r.get("zoneNames"))
+            r["currentLeader"] = self.s.team_name  # optimist, până confirmă SSE
+            r["currentHighBid"] = amount
+            return True
+        except ApiError as e:
+            if e.status == 429:
+                self.bid_blocked_until = time.monotonic() + (e.retry_after_ms or 500) / 1000.0
+            m = re.search(r"current high bid of (\d+)", e.message)
+            if m:
+                r["currentHighBid"] = max(int(r.get("currentHighBid") or 0), int(m.group(1)))
+                if r.get("currentLeader") in (None, self.s.team_name):
+                    r["currentLeader"] = "?"
+            log.info("bid %s respins pe %s (%d): %s", kind, r["storeName"], amount, e.code or e.message)
+            return kind == "early"
+
+    def park_prices(self):
+        """Pe magazinele noi setăm un preț la care nu cumpără nimeni, până vine marfa.
+
+        Fără preț, marfa s-ar da gratis; cu preț >= prețul de rezervare, cererea e 0,
+        deci nu primim nici penalizare de stockout în primele ticks.
+        """
+        R = self.R()
+        if R <= 0:
+            return
+        park = math.ceil(R) + 1
+        for sid, name in self.s.my_stores():
+            if sid not in self.current_price:
+                self.set_price(sid, park, f"{name} (parcat până vine marfa)")
+
+    def set_price(self, store_id: int, price: int, label: str = ""):
+        price = max(1, int(price))
+        if self.current_price.get(store_id) == price:
+            return
+        try:
+            self.c.set_price(store_id, price)
+            self.current_price[store_id] = price
+            log.debug("preț %s -> %d", label or store_id, price)
+        except ApiError as e:
+            log.warning("setare preț %s eșuată: %s", label or store_id, e.message)
+
+    # ================================================================= PLAYING
+    def on_new_tick(self):
+        """Apelat la sosirea evenimentului tick: ce preț a fost folosit în tick-ul abia simulat."""
+        self.price_used = dict(self.current_price)
+
+    def playing_step(self):
+        s = self.s
+        stores = s.my_stores()
+        if not stores:
+            return
+        self.refresh_suppliers()
+        if not s.suppliers:
+            return
+        if self.max_dur is None:
+            self.probe_max_duration(stores[0][0])
+        self.learn_queue_outcomes()
+        self.cancel_stuck_contracts()
+        self.ordered_now = {}                      # comenzile din acest tick (supplierId -> cantitate)
+        for sid, _ in stores:
+            self.observe(sid)
+        # Întâi contractele (la preț egal, furnizorul îl activează pe cel trimis primul), apoi prețurile.
+        # Cash-ul se împarte între magazine: primul nu are voie să-l consume pe tot.
+        # Magazinul cu mai mulți clienți are prioritate și primește partea mai mare: cu cash puțin la start
+        # (după un magazin de top luat scump), marfa merge întâi acolo unde se vinde cel mai mult.
+        weights = {name: self.demand_weight(name) for _, name in stores}
+        order = sorted(stores, key=lambda x: -weights[x[1]])
+        spent = 0
+        for i, (sid, name) in enumerate(order):
+            rest = sum(weights[n] for _, n in order[i:])
+            frac = weights[name] / rest
+            share = (s.balance - spent) if i == len(order) - 1 else (s.balance - spent) * min(1.0, frac * 1.15)
+            spent += self.supply_store(sid, name, int(share))
+        for sid, name in stores:
+            self.price_store(sid, name)
+        self.log_status(stores)
+
+    def demand_weight(self, name: str) -> float:
+        """Clienții probabili ai unui magazin deținut: populația fiecărei zone împărțită la magazinele cu
+        proprietar din zonă (inclusiv ale noastre). Fără zone cunoscute: raftul."""
+        s = self.s
+        w = 0.0
+        for z in s.store_zones.get(name) or []:
+            owners = sum(1 for n, zs in s.store_zones.items() if z in zs and (s.store_info.get(n) or {}).get("owner"))
+            w += s.zone_pop.get(z, 0) / max(1, owners)
+        return max(1.0, w or float(s.store_shelf.get(name) or 100))
+
+    def learn_queue_outcomes(self):
+        """După prima șansă de activare aflăm dacă un contract a intrat sau a rămas în coadă.
+        Ținem o rată de blocare per furnizor: o folosim la alegerea furnizorului și a primei."""
+        s = self.s
+        for c in s.contracts.values():
+            cid = int(c["contractId"])
+            if cid in self.outcome_seen:
+                continue
+            submitted = int(c["endTick"]) - int(c["durationTicks"])
+            if s.contracts_tick < submitted + 1:
+                continue
+            self.outcome_seen.add(cid)
+            stuck = 1.0 if c["status"] == "QUEUED" else 0.0
+            sup = int(c["supplierId"])
+            self.stuck_rate[sup] = 0.7 * self.stuck_rate.get(sup, 0.0) + 0.3 * stuck
+
+    def probe_max_duration(self, store_id: int):
+        """Aflăm limita de durată a contractelor cerând una imposibilă: serverul răspunde
+        cu 400 și spune limita în mesaj, fără să ne coste nimic."""
+        sup = min(self.s.suppliers, key=lambda x: x["pricePerUnit"])
+        try:
+            self.c.submit_contract(sup["id"], store_id, 1, sup["pricePerUnit"], 1_000_000_000)
+            log.error("probe-ul de durată a fost acceptat?!")
+        except ApiError as e:
+            m = re.search(r"limit of (\d+) ticks", e.message)
+            if m:
+                self.max_dur = int(m.group(1))
+                log.info("Durata maximă a contractelor: %d ticks (joc estimat: %d ticks)",
+                         self.max_dur, self.T)
+                if self.cfg.playing_ticks and self.base_T() != self.cfg.playing_ticks:
+                    log.warning("--playing-ticks=%d nu se potrivește cu limita de %d ticks: folosim %d ticks",
+                                self.cfg.playing_ticks, self.max_dur, self.base_T())
+            else:
+                log.warning("probe durată: răspuns neașteptat: %s", e.message)
+                self.max_dur = max(2, int(self.T * 0.1))
+
+    def stuck_waiting(self, c: dict) -> bool:
+        """Contract în coadă care a ratat deja cel puțin o activare."""
+        submitted = int(c["endTick"]) - int(c["durationTicks"])
+        return c["status"] == "QUEUED" and self.s.contracts_tick >= submitted + 1
+
+    def cancel_stuck_contracts(self):
+        """Contract încă în coadă după prima șansă de activare: anularea dă 80% înapoi oricând,
+        iar așteptarea pierde doar livrările din tick-urile trecute (endTick e fix).
+
+        Îl păstrăm cât timp, dacă intră la tick-ul următor, ar mai livra ≥ keep_frac din durată:
+        la contracte scurte (5 ticks) asta înseamnă anulare imediată, la cele lungi (50) așteptăm
+        ~10 ticks în loc să pierdem 20% dintr-un contract mare."""
+        s = self.s
+        N, T = s.tick, self.T
+        for c in list(s.contracts.values()):
+            cid = int(c["contractId"])
+            if cid in self.cancelled or not self.stuck_waiting(c):
+                continue
+            D = int(c["durationTicks"])
+            left = min(int(c["endTick"]), T) - (N + 1)
+            if D > 0 and left / D >= self.cfg.keep_frac:
+                sup = int(c["supplierId"])
+                if self.congested_at.get(sup) != N:
+                    self.bump[sup] = min(self.cfg.premium_max, self.bump.get(sup, 0) + 1)
+                self.congested_at[sup] = N
+                continue
+            self.cancelled.add(cid)
+            try:
+                self.c.cancel_contract(cid)
+            except ApiError as e:
+                log.debug("anulare eșuată %d: %s", cid, e.message)
+                continue
+            sup = int(c["supplierId"])
+            if self.congested_at.get(sup) != s.tick:  # o singură creștere per furnizor per tick
+                self.bump[sup] = min(self.cfg.premium_max, self.bump.get(sup, 0) + 1)
+            self.congested_at[sup] = s.tick
+            log.info("Anulat contractul blocat %d la %s; prima acolo +%d", cid, c.get("supplierName"),
+                     self.bump[sup])
+
+    def delivering_qty(self, contracts: dict, store_id: int, at_tick: int) -> int:
+        """Cât livrează contractele ACTIVE la tick-ul `at_tick`."""
+        return sum(c["quantityPerTick"] for c in contracts.values()
+                   if c["storeId"] == store_id and c["status"] == "ACTIVE" and c["endTick"] >= at_tick)
+
+    def deliveries_at(self, store_id: int, t: int, include_queued: bool = False) -> int:
+        """Câte unități vor livra contractele noastre la tick-ul t (cele din coadă abia de la N+2).
+
+        Un contract blocat deja (a ratat o activare) contează doar pe jumătate: poate intra
+        oricând, dar nu ne bazăm pe el ca să nu rămână raftul gol."""
+        tot = 0.0
+        for c in self.s.contracts.values():
+            if c["storeId"] != store_id or c["endTick"] < t or int(c["contractId"]) in self.cancelled:
+                continue
+            if c["status"] == "ACTIVE":
+                tot += c["quantityPerTick"]
+            elif include_queued and c["status"] == "QUEUED" and t >= self.s.tick + 2:
+                tot += c["quantityPerTick"] * (0.5 if self.stuck_waiting(c) else 1.0)
+        return int(tot)
+
+    def observe(self, sid: int):
+        """Calculăm cât am vândut în ultimul tick și estimăm prețul mediu al concurenței
+        din schimbarea ratingului."""
+        s, cfg = self.s, self.cfg
+        prev, cur = s.prev_market.get(sid), s.market.get(sid)
+        if not prev or not cur:
+            return
+        inv_prev, inv_now = prev["usedShelfSpace"], cur["usedShelfSpace"]
+        delivered = min(cur["shelfCapacity"] - inv_prev, self.delivering_qty(s.prev_contracts, sid, s.tick))
+        sold = max(0, inv_prev + delivered - inv_now)
+        self.sold[sid] = sold
+        p = self.price_used.get(sid)
+        r0, r1 = prev["rating"], cur["rating"]
+        self.rating_speed[sid] = 0.8 * self.rating_speed.get(sid, 0.0) + 0.2 * (r1 - r0)
+        # Dacă a rămas marfă, am servit toată cererea: bonusul de fulfillment e cunoscut exact.
+        if p and sold > 0 and inv_now > 0 and 0.5 < r1 < 5.0:
+            fulfil = (1.0 - cfg.fulfillment_target) * cfg.fulfillment_reward
+            adj = (r1 - r0) - fulfil
+            if abs(adj) > 1e-7:
+                ratio = adj / cfg.rating_delta_scale     # = (media − p) / media
+                if ratio < 0.9:
+                    avg = p / (1.0 - ratio)
+                    old = self.zone_avg.get(sid)
+                    self.zone_avg[sid] = avg if old is None else 0.6 * old + 0.4 * avg
+
+    def premium(self, sup: dict) -> int:
+        """Cât oferim peste prețul listat. Contractele se activează în ordinea prețului oferit."""
+        cfg, N = self.cfg, self.s.tick
+        cheap = sup["pricePerUnit"] <= self.min_listed() + 1
+        prem = cfg.base_premium if cheap else 0
+        if cheap and N <= 1:
+            # La start toți se înghesuie la cei mai ieftini. Merită să plătim până aproape de prețul
+            # alternativei (al treilea cel mai ieftin furnizor), ca să nu rămânem în coadă.
+            listed = sorted(sp["pricePerUnit"] for sp in self.s.suppliers)
+            alt = listed[min(2, len(listed) - 1)]
+            prem = max(prem, cfg.first_wave_premium, min(cfg.premium_max, alt - sup["pricePerUnit"] - 1))
+        sid = int(sup["id"])
+        last = self.congested_at.get(sid)
+        if last is not None and N - last <= cfg.congestion_memory:
+            prem += self.bump.get(sid, 0)
+        elif self.bump.get(sid):
+            self.bump[sid] -= 1                  # uităm treptat congestia
+        return min(prem, cfg.premium_max)
+
+    def plan_unit_cost(self) -> float:
+        N = self.s.tick
+        D = best_duration(N, self.T, self.cap_duration()) or 2
+        return unit_cost(self.min_listed() + self.cfg.base_premium, N, D, self.T, self.cfg.cancel_penalty_pct)
+
+    def price_store(self, sid: int, name: str):
+        s, cfg = self.s, self.cfg
+        R = self.R()
+        cur = s.market.get(sid)
+        if not cur or R <= 0:
+            return
+        N, T = s.tick, self.T
+        inv = cur["usedShelfSpace"]
+        delivery_next = min(cur["shelfCapacity"] - inv, self.delivering_qty(s.contracts, sid, N + 1))
+        stock_next = inv + delivery_next
+        if stock_next <= 0:
+            self.set_price(sid, math.ceil(R) + 1, name)  # n-avem marfă: nimeni să nu vrea să cumpere
+            return
+        pool = s.pool(name, cfg.dpc)
+        ticks_left = T - N
+        # Ce valorează o unitate nevândută: costul de înlocuire, iar în ultimul tick doar
+        # cât se numără la scor (cel mai mic preț de furnizor).
+        unit_value = self.plan_unit_cost() if ticks_left > 1 else self.min_listed()
+        unit_value = min(unit_value, R - 1)
+        if ticks_left <= cfg.endgame_ticks:
+            p = self.endgame_price(sid, pool, R, stock_next, ticks_left)
+        else:
+            p = self.choose_price(sid, name, pool, R, unit_value, stock_next, ticks_left)
+        self.set_price(sid, p, name)
+
+    def endgame_price(self, sid: int, pool: int, R: float, stock_next: int, ticks_left: int) -> int:
+        """Ultimele tick-uri: vindem tot stocul rămas la prețul nostru, nu la prețul furnizorului.
+
+        La final, o unitate nevândută se numără la scor doar la cel mai mic preț de furnizor. Știm tot ce mai
+        vine (raftul + livrările programate), deci alegem un singur preț pentru tick-urile rămase care
+        maximizează: încasări + unități rămase × prețul furnizorului. Ratingul nu mai contează aproape deloc.
+        """
+        T, N = self.T, self.s.tick
+        shelf = (self.s.market.get(sid) or {}).get("shelfCapacity") or 10 ** 9
+        total = stock_next + sum(self.deliveries_at(sid, t) for t in range(N + 2, T + 1))
+        floor_v = self.min_listed()
+        best_p, best_v = math.ceil(R), -math.inf
+        for p in range(floor_v + 1, math.ceil(R) + 1):
+            w = willing(pool, p, R)
+            # pe tick-ul următor vindem cel mult ce e pe raft; apoi cel mult cererea pe fiecare tick rămas
+            sold = min(total, min(w, stock_next) + w * max(0, ticks_left - 1), min(shelf, w) * ticks_left)
+            v = p * sold + (total - sold) * floor_v
+            if v > best_v:
+                best_p, best_v = p, v
+        if ticks_left <= 3 or best_p < self.current_price.get(sid, best_p):
+            log.info("final de joc: %d ticks rămase, de vândut ~%d buc -> preț %d", ticks_left, total, best_p)
+        return best_p
+
+    # ------------------------------------------------------------------ rating
+    def rating_value(self, name: str, my_r: float, R: float, ticks_left: int) -> float:
+        """Cât valorează în bani +1 punct de rating până la finalul jocului.
+
+        Clienții se împart după rating doar în zonele cu mai multe magazine deținute: acolo
+        +1 rating aduce pop × r_rivali / Σr² clienți în plus pe tick. Clienții luați de la celălalt magazin
+        al nostru din aceeași zonă nu sunt un câștig. Singur în zonă (sau doar cu noi): valorează 0.
+        """
+        s, cfg = self.s, self.cfg
+        extra = 0.0
+        for z in s.store_zones.get(name, []):
+            sum_r = rival_r = 0.0
+            for other, zones in s.store_zones.items():
+                owner = (s.store_info.get(other) or {}).get("owner")
+                if z in zones and other != name and owner:
+                    r = float((s.store_info.get(other) or {}).get("rating") or 3.0)
+                    sum_r += r
+                    if owner != s.team_name:
+                        rival_r += r
+            if rival_r <= 0:
+                continue
+            total = sum_r + my_r
+            extra += s.zone_pop.get(z, 0) * rival_r / (total * total) * cfg.dpc
+        if extra <= 0:
+            return 0.0
+        cost = self.plan_unit_cost()
+        if R <= cost:
+            return 0.0
+        p = (R + cost) / 2.0
+        profit_per_pool = (p - cost) * (1.0 - p / R)
+        horizon = self.rating_horizon_ticks(my_r, ticks_left, None)
+        return extra * profit_per_pool * horizon * cfg.rating_horizon
+
+    def rating_horizon_ticks(self, my_r: float, ticks_left: int, speed: float | None) -> float:
+        """Cât timp ne ține în față un punct de rating câștigat acum: până am fi ajuns oricum la
+        plafonul de 5 cu viteza dată (minim 30 ticks, ca să merite să apărăm ratingul)."""
+        cfg = self.cfg
+        natural = cfg.fulfillment_reward * (1 - cfg.fulfillment_target)   # +0.004/tick cu raftul plin
+        v = max(natural, speed or 0.0)
+        return min(max(0, ticks_left - 1), max(30.0, (5.0 - my_r) / v))
+
+    def rating_delta(self, price: int, wanted: int, sold: int, avg: float | None, competing: bool) -> float:
+        """Schimbarea de rating la acest preț, exact ca pe server (SimulationEngine.updateRatings)."""
+        cfg = self.cfg
+        d = 0.0
+        if wanted > 0:
+            f = sold / wanted
+            d += (f - cfg.fulfillment_target) * cfg.fulfillment_reward if f >= cfg.fulfillment_target \
+                else -(cfg.fulfillment_target - f) * cfg.stockout_penalty
+        if competing and avg and sold > 0:
+            d += (avg - price) / avg * cfg.rating_delta_scale
+        return d
+
+    def choose_price(self, sid: int, name: str, pool: int, R: float, unit_value: float,
+                     stock: int | None, ticks_left: int) -> int:
+        """Prețul cu cel mai mare câștig: bani acum + valoarea ratingului câștigat (sau pierdut).
+
+        stock=None înseamnă marfă suficientă (folosit la planificarea contractelor).
+        """
+        s = self.s
+        my_r = float((s.market.get(sid) or {}).get("rating") or (s.store_info.get(name) or {}).get("rating") or 3.0)
+        rv = self.rating_value(name, my_r, R, ticks_left)
+        h0 = self.rating_horizon_ticks(my_r, ticks_left, None)
+        avg = self.zone_avg.get(sid)
+        if avg is None and rv > 0:
+            avg = (R + self.plan_unit_cost()) / 2.0   # până o deducem, presupunem că rivalii stau la optim
+        competing = rv > 0
+        best_p, best_v = math.ceil(R), -math.inf
+        # nu vindem sub costul mărfii, oricât ar valora ratingul
+        for p in range(max(1, math.ceil(unit_value) + 1), math.ceil(R) + 1):
+            w = willing(pool, p, R)
+            sold = w if stock is None else min(w, stock)
+            d = self.rating_delta(p, w, sold, avg, competing)
+            d = max(0.5 - my_r, min(5.0 - my_r, d))     # ratingul e plafonat între 0,5 și 5
+            # cu cât urcăm mai repede, cu atât ajungem mai devreme la 5 și avantajul ține mai puțin
+            h = self.rating_horizon_ticks(my_r, ticks_left, d) if d > 0 else h0
+            v = (p - unit_value) * sold + (rv * h / h0 if h0 > 0 else 0.0) * d
+            if v > best_v:
+                best_p, best_v = p, v
+        return best_p
+
+    def supply_store(self, sid: int, name: str, cash: int) -> int:
+        """Semnează contracte ca livrările să nu aibă goluri. Întoarce cât a cheltuit."""
+        s, cfg = self.s, self.cfg
+        cur = s.market.get(sid)
+        if not cur:
+            return 0
+        N, T = s.tick, self.T
+        D = best_duration(N, T, self.cap_duration())
+        if D < 2:
+            return 0  # un contract nou n-ar mai apuca să livreze
+        R = self.R()
+        pool = s.pool(name, cfg.dpc)
+        c_plan = self.plan_unit_cost()
+        # comandăm pentru prețul pe care îl vom pune (inclusiv cel mai mic, ales pentru rating):
+        # altfel cererea depășește marfa și pierdem rating la onorarea cererii
+        p_plan = self.choose_price(sid, name, pool, R, c_plan, None, T - N)
+        base = willing(pool, p_plan, R)
+        shelf = cur["shelfCapacity"]
+        buffer = cfg.supply_buffer_long if self.long_game else cfg.supply_buffer
+        target = min(int(shelf * 0.9), math.ceil(base * (1 + buffer)))
+        if target <= 0:
+            return 0
+
+        # Un contract semnat acum livrează prima dată la N+2: acoperim exact golul de atunci.
+        cover = self.deliveries_at(sid, N + 2, include_queued=True)
+        inv = cur["usedShelfSpace"]
+        stock_next = inv + min(shelf - inv, self.deliveries_at(sid, N + 1))
+        price_now = self.current_price.get(sid, p_plan)
+        leftover = max(0, stock_next - willing(pool, price_now, R))
+        need = min(target - cover - leftover, shelf - cover - leftover)
+        if T - N <= 2 * self.cap_duration():
+            # final de joc: nu comandăm mai mult decât se mai poate vinde
+            future = sum(self.deliveries_at(sid, t, include_queued=True) for t in range(N + 2, T + 1))
+            need = min(need, int(base * max(0, T - N - 1) - future - leftover))
+        min_qty = max(3, int(0.08 * target))
+        live = len(s.contracts)
+        if live >= cfg.live_contract_soft:
+            min_qty = max(min_qty, int(0.25 * target))   # aproape de limita de 256: comenzi mai rare, mai mari
+        if need < min_qty:
+            return 0
+
+        # ce avem deja în coada fiecărui furnizor, inclusiv comenzile de acum ale celuilalt magazin
+        pending: dict[int, int] = dict(self.ordered_now)
+        for c in s.contracts.values():
+            if c["status"] == "QUEUED" and int(c["contractId"]) not in self.cancelled:
+                pending[c["supplierId"]] = pending.get(c["supplierId"], 0) + c["quantityPerTick"]
+
+        def free(sup) -> int:
+            return sup["capacityPerTick"] - (sup.get("usedCapacity") or 0) \
+                - (sup.get("queuedQuantity") or 0) - pending.get(sup["id"], 0)
+
+        offers = []
+        stuck_loss = cfg.stuck_loss_long if D >= 20 else cfg.stuck_loss_short
+        for sup in s.suppliers:
+            offer = sup["pricePerUnit"] + self.premium(sup)
+            ucost = unit_cost(offer, N, D, T, cfg.cancel_penalty_pct)
+            mine_q = pending.get(sup["id"], 0)
+            risk = cfg.spread_penalty * mine_q / max(1.0, free(sup) + mine_q)
+            # cât de des ne-au rămas contractele în coada acestui furnizor (anulare/gol pe raft)
+            risk += self.stuck_rate.get(int(sup["id"]), 0.0) * stuck_loss
+            offers.append((ucost * (1.0 + risk), ucost, offer, sup))
+        offers.sort(key=lambda x: (x[0], -free(x[3])))
+
+        spent = 0
+        for _, ucost, offer, sup in offers:
+            if need < min_qty:
+                break
+            if ucost * cfg.order_margin_min > p_plan:
+                break                                  # de aici încolo marfa e prea scumpă
+            qty = min(need, free(sup))
+            if qty < min_qty:
+                continue
+            d = D
+            budget = cash - spent - cfg.cash_buffer
+            if offer * qty * d > budget:               # cash puțin: întâi scurtăm contractul, apoi cantitatea
+                d = max(2, min(d, budget // max(1, offer * qty)))
+                if offer * qty * d > budget:
+                    qty = budget // max(1, offer * d)
+            if qty < min_qty:
+                log.info("Nu mai avem cash pentru marfă la %s", name)
+                break
+            try:
+                self.c.submit_contract(sup["id"], sid, qty, offer, d)
+            except ApiError as e:
+                lim = re.search(r"limit of (\d+) ticks", e.message)
+                if lim:
+                    self.max_dur = int(lim.group(1))
+                    log.warning("limita de durată corectată la %d", self.max_dur)
+                    return spent
+                log.warning("contract respins la %s: %s", sup["name"], e.message)
+                if "Insufficient balance" in e.message or e.status == 429:
+                    break
+                continue
+            cost = offer * qty * d
+            spent += cost
+            need -= qty
+            pending[sup["id"]] = pending.get(sup["id"], 0) + qty
+            self.ordered_now[sup["id"]] = self.ordered_now.get(sup["id"], 0) + qty
+            log.info("CONTRACT %s <- %s: %d/tick × %d ticks la %d (cost %d, %.2f/unitate livrată)",
+                     name, sup["name"], qty, d, offer, cost, ucost)
+        return spent
+
+    def log_status(self, stores):
+        s = self.s
+        parts = []
+        for sid, name in stores:
+            m = s.market.get(sid) or {}
+            avg = self.zone_avg.get(sid)
+            parts.append(f"{name}: preț {self.current_price.get(sid)} stoc {m.get('usedShelfSpace')} "
+                         f"vândut {self.sold.get(sid, '-')} rating {m.get('rating', 0):.3f}"
+                         + (f" media~{avg:.1f}" if avg else ""))
+        log.info("tick %d/%d | cash %d | scor %d | %s", s.tick, self.T, s.balance, s.score, " | ".join(parts))
