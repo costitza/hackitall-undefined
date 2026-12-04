@@ -1,0 +1,1308 @@
+# The Spice Rush — Hackathon Game Server
+
+**Read the [Game Manual](docs/GAME_MANUAL.md) first** to understand the rules and phases before setting up the server or bot.
+
+A real-time spice-trading competition for ~20 rival houses. Each team writes an AI agent that bids for outposts, signs contracts with drills, sets spice prices and competes to supply the tribes. Houses are ranked by net worth at game end.
+
+The browser interfaces present the Spice Basin through original desert-world names and the bundled desert atlas.
+
+| Story term | API representation |
+|---|---|
+| House | team |
+| Outpost | store |
+| Drill | supplier |
+| Tribe | zone population |
+| Spice | PRODUCE / STANDARD |
+
+The bundled locations use names such as Goldsand Trading Post and Amber Supply Cooperative. API responses include their stored names and IDs; discover them at runtime. Uploaded location names may receive numeric suffixes to avoid collisions with existing maps.
+
+Ratings compare actual sales within each zone and tick: the zone's average price is weighted by units sold, and each zone's price adjustment is weighted by its share of that store's total sales. Unsold listings and zones with only one selling store have no price-based rating effect; fulfillment rewards and stockout penalties still apply. See [How Ratings Work](docs/GAME_MANUAL.md#how-ratings-work) for formulas and a worked example.
+
+---
+
+## Prerequisites
+
+- Java 25 (SapMachine JDK recommended)
+- Maven 3.9+ (`mvn` on your PATH)
+- Go 1.22+ (for running or building the reference bot)
+
+The `curl` examples use Bash syntax, including line continuations. On Windows, run them in Git Bash. The Maven and Go commands also work in PowerShell.
+
+---
+
+## 1. Start the server (local)
+
+```bash
+cd game-server
+mvn spring-boot:run "-Dspring-boot.run.profiles=local"
+```
+
+Server starts at `http://localhost:8080`, bound to loopback. The H2 browser console is disabled by default.
+
+In IntelliJ, run `com.hackathon.retail.RetailSimApplication` with **Program arguments** set to `--spring.profiles.active=local`. Passing only `local` does not activate the profile.
+
+Local profile uses H2 in-memory DB. **Every restart wipes all data** — teams are re-seeded automatically from the Liquibase changeset.
+
+Local server defaults (game timing is supplied when creating a game):
+
+- Tick interval: 2,000 ms
+- Auction round duration: 10 seconds
+- Admin secret: `changeme-local`
+
+The playing length is required per game as `playingTicks`. Game Management and the Player Console's local shortcut share a default of **50 ticks at 2,000 ms**: **100 seconds (1 minute 40 seconds)** of PLAYING, plus auction time.
+
+Outside the `local`/`test` profiles, set `ADMIN_SECRET` to a random secret of 32–256 characters.
+
+---
+
+## 2. Team API keys
+
+The local profile enables the demo seed context and pre-seeds teams on startup. Keys for local practice:
+
+| Team | API Key |
+|---|---|
+| Team Alpha | `alpha-key-0000000100000000000000` |
+| Team Beta | `beta-key-00000000200000000000000` |
+| Team Gamma | `gamma-key-0000000300000000000000` |
+| Team Delta | `delta-key-0000000400000000000000` |
+| Team Epsilon | `epsilon-key-00000050000000000000` |
+| Team Zeta | `zeta-key-00000006000000000000000` |
+| Team Eta | `eta-key-000000007000000000000000` |
+| Team Theta | `theta-key-0000000800000000000000` |
+| Spectator | `spectator00000000000000000000000` |
+
+A fresh database without the demo seed context has no seeded teams. Open **Team Management** from the [admin dashboard](http://localhost:8080/admin/dashboard.html) to register teams individually, create up to 30 named houses, or generate 1–1,000 random teams per batch. Generated API keys are displayed once; save them immediately. The database stores only SHA-256 hashes. Keys can be reset from Team Management if lost.
+
+Register a team named `Spectator` for read-only access. Select player teams in Game Management when creating a game; exclude Spectator from the participating roster. Unused teams can be deleted, but teams referenced by saved games or activity, or with live connections, are retained.
+
+The examples below use local demo credentials. For a hosted server, use its HTTPS URL and the credentials issued for that environment.
+
+---
+
+## Running order (important)
+
+**For local practice, start from the [Player Console](http://localhost:8080/player/index.html).**
+
+1. **Start the server** with the `local` profile using [section 1](#1-start-the-server-local). It boots into `LOBBY`.
+2. **Open `http://localhost:8080/player/index.html`.** Enter a team key, such as `alpha-key-0000000100000000000000`, and select **Connect to game**.
+3. **Connect the other players or bots** before starting. Use a distinct team key for each player or bot; see [section 4](#4-run-the-reference-bot-optional) for the reference bot.
+4. **Open Organizer controls in the Player Console.** Enter `changeme-local` (or your `ADMIN_SECRET` override) in **Organizer secret**, then select **Start default game**.
+5. **Bid in the auction**, then trade when PLAYING begins automatically. Keep the Player Console open to manage stores, supply and prices.
+
+**Start default game** creates and publishes a local practice game when needed, then starts the auction immediately. The [admin lobby](http://localhost:8080/admin/lobby.html) is for organizers to monitor readiness and manage a configured game; the Player Console provides the local setup shortcut and the controls competitors use to play.
+
+For a custom map, roster or settings, [create and publish a game](#3-initialize-a-game) before connecting players and bots. **Start default game** will then start that published game. Organizers can also use the [auction API](#5-start-the-auction).
+
+Readiness is informational; the organizer decides when to start the auction. Starting the auction assigns the configured starting balance to every selected team. Once all auction rounds close, PLAYING starts automatically; simulation ticks run from 1 through `playingTicks`, and the final `tick` event carries phase `FINISHED`.
+
+### Local practice preset
+
+When the Player Console creates a game, it includes all registered player teams and uses the first available map. It shares Game Management's defaults: **100,000 starting cash, 50 ticks at 2,000 ms (100 seconds of PLAYING), and 10-second auction rounds**. Demand, ratings and contract limits use the server defaults:
+
+| Setting | Local practice value |
+|---|---|
+| Initial store rating | 3.0 |
+| Demand per customer per tick | 1.5 |
+| Fulfillment reward scale | 0.02 |
+| Stockout penalty scale | 0.05 |
+| Maximum contract duration | 10% of the configured game ticks (`maxContractDurationFraction: 0.1`): **5 ticks** in this preset |
+
+Game Management can remember your edits; the local shortcut uses these defaults when it creates a game. To use custom settings, create and publish that game first. The manual's default-based examples use the same demand, rating and contract settings.
+
+---
+
+## 3. Initialize a game
+
+For custom local practice or organizer setup, create a game in Game Management or use the request below. The [Player Console quick start](#running-order-important) handles this step automatically for its local preset. This request configures 500 ms per tick, 1,800 playing ticks (about 15 minutes), and 2-second auction rounds. Game duration is specified as the required `playingTicks` field. Discover team IDs with `GET /admin/teams` and replace the example roster as needed.
+
+The nominal PLAYING duration in minutes is `playingTicks × tickIntervalMs / 60,000`; auction time and processing delays add to the total elapsed time. [GameProperties.java](game-server/src/main/java/com/hackathon/retail/config/GameProperties.java) supplies defaults for tick and auction timing; the playing tick count is supplied per game.
+
+```bash
+curl -X POST http://localhost:8080/admin/game/init \
+  -H "X-Admin-Secret: changeme-local" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Local practice",
+    "tickIntervalMs": 500,
+    "playingTicks": 1800,
+    "auctionRoundDurationSeconds": 2,
+    "startingBalance": 100000,
+    "participatingTeamIds": [1, 2, 3, 4, 5],
+    "mapId": null
+  }'
+```
+
+| Field | Description |
+|---|---|
+| `name` | Required game name, up to 200 characters |
+| `competitionLabel` | Optional label grouping games into one competition, up to 255 characters |
+| `tickIntervalMs` | Required milliseconds between ticks, 500–60,000 |
+| `playingTicks` | Required number of ticks in PLAYING, 1–100,000 |
+| `auctionRoundDurationSeconds` | Required seconds per auction round, 1–600 |
+| `startingBalance` | Required starting cash per team, 1–10,000,000; assigned at auction start |
+| `participatingTeamIds` | Nonempty list of registered player team IDs |
+| `mapId` | Map ID; omitted or `null` uses Default if it exists. Otherwise upload and select a map |
+
+Optional auction, contract, rating, demand and visibility fields are listed in [GameInitRequest.java](game-server/src/main/java/com/hackathon/retail/dto/GameInitRequest.java). `PUT /admin/game/{id}` uses the same request body to replace a DRAFT game's settings and roster.
+
+The game's `initialRating` (default **3.0**) applies to every store. Changing it in a DRAFT updates that game's starting ratings, including any newly selected stores. All stores begin the auction at the game's configured initial rating.
+
+The response contains `gameId`. Replace `{id}` below with that value. The game starts in **DRAFT** status. Publish it to **CREATED** status to select its map and roster and open a fresh **LOBBY**, then connect the bot:
+
+```bash
+curl -X POST http://localhost:8080/admin/game/{id}/publish \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+---
+
+## 4. Run the reference bot (optional)
+
+`playbot` contains one Go reference bot that bids, signs contracts and sets prices automatically. Requires Go 1.22+.
+
+While the server is in **LOBBY**, start the bot before selecting **Start default game** in the Player Console. For a custom game, initialize and publish it first. Run from the repository root:
+
+```sh
+cd playbot
+go run ./cmd/bot --api-key beta-key-00000000200000000000000
+```
+
+`go run` builds the bot automatically before running it. This uses the local Team Beta key and `http://localhost:8080`, so you can play as Team Alpha in the browser. For another server/team, use `--server https://YOUR_SERVER --api-key YOUR_TEAM_KEY`. Each browser player and bot needs a distinct team key.
+
+Wait until the bot is connected before starting the auction from **Organizer controls** in the Player Console. Organizers can also verify readiness through [Monitor](#7-monitor). The bot exits when the game finishes; **Ctrl+C** stops it early.
+
+See the [bot README](playbot/README.md) for options and running additional instances.
+
+---
+
+## 5. Start the auction
+
+For local browser practice, use **Organizer controls → Start default game** at [the Player Console](http://localhost:8080/player/index.html), following [Running order](#running-order-important). The request below starts an already configured and published game.
+
+**Start only after the participating teams are connected and ready in the lobby** — see [Running order](#running-order-important), [Run the reference bot](#4-run-the-reference-bot-optional) and [Monitor](#7-monitor). The first round opens immediately.
+
+```bash
+curl -X POST http://localhost:8080/admin/game/{id}/start-auction \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+Replace `{id}` with the game ID returned by the init call. You can also use the admin dashboard buttons.
+
+The default auction strategy offers stores one at a time. Use the current `roundId` from auction SSE events; the example below assumes round 1 is open and Team Alpha bids 5000:
+
+```bash
+curl -X POST http://localhost:8080/auction/bid \
+  -H "X-Api-Key: alpha-key-0000000100000000000000" \
+  -H "Content-Type: application/json" \
+  -d '{"roundId": 1, "amount": 5000}'
+```
+
+Each store is offered once. Rounds default to 10 seconds; the practice-game request above uses 2 seconds. Only the game's selected player teams participate. The default cap is two stores per team, with a 500 ms cooldown between admitted attempts, including invalid bids. A bid must exceed the current high bid; equal bids are rejected, and the leader cannot raise its own bid. At closing, the highest bid whose team still qualifies and can pay wins; if no bid can win, the store stays unowned.
+
+`auctionStrategy: ZONE_PARALLEL` offers groups of stores concurrently. Bids do not reserve cash or store slots across rounds. Rounds close in descending order of their highest bid (ties by leading-bid timestamp), so earlier awards can force a later round to use a lower bid. Check the store's owner after closing; `currentLeader` in auction events remains the highest bidder even for a fallback award.
+
+Server defaults come from [GameProperties.java](game-server/src/main/java/com/hackathon/retail/config/GameProperties.java) and the active profile. Per-game auction values are published as `auctionSettings` by `GET /game/state`. See [auction rules](docs/GAME_MANUAL.md#auction).
+
+---
+
+## Maps
+
+The game world (zones, stores, suppliers) is packaged into named **Maps**. Local runs include a Default map loaded from classpath YAMLs. A fresh production database starts without maps, teams, or games: upload a map in Map Management, create or generate teams in Team Management, then select the map and teams in Game Management to configure and start a game.
+
+### Upload a map
+
+A map is a ZIP file containing four YAML files at its root:
+
+| File | Contents |
+|---|---|
+| `map.yaml` | `name` and `description` |
+| `stores.yaml` | Store definitions (name, shelf capacity); starting rating comes from the game's `initialRating` (default 3.0) |
+| `zones.yaml` | Zone definitions (name, population, store membership) |
+| `suppliers.yaml` | Supplier definitions (category, quality tier, cost, capacity) |
+
+Optional root files are `generation.json` for saved configuration and `outline.json`, `stores-geo.json`, `zones-geo.json` for rendering. Include all three geometry files together if supplying map visuals. Other archive members and nested directories are rejected.
+
+```bash
+curl -X POST http://localhost:8080/admin/map/upload \
+  -H "X-Admin-Secret: changeme-local" \
+  -F "file=@my-map.zip"
+```
+
+Returns `mapId` and `name`. Use that `mapId` in `POST /admin/game/init`.
+
+### Map endpoints
+
+```bash
+# List all maps
+curl http://localhost:8080/admin/maps \
+  -H "X-Admin-Secret: changeme-local"
+
+# Map detail (zone/store/supplier counts)
+curl http://localhost:8080/admin/map/{id} \
+  -H "X-Admin-Secret: changeme-local"
+
+# Delete a map (cannot delete "Default")
+curl -X DELETE http://localhost:8080/admin/map/{id} \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+Open **Maps** from the admin dashboard to upload, browse and delete maps. Select a map when creating a game in **Game Management**.
+
+---
+
+## 6. Start the game
+
+The auction transitions to the PLAYING phase **automatically** once all auction rounds have closed. Set prices on stores as soon as you own them during AUCTION, then submit supplier contracts during PLAYING. Contracts start QUEUED and first deliver on the tick after activation; queue time consumes their fixed lifetime. Stock with no selling price is sold for free. See the [tick order](docs/GAME_MANUAL.md#playing) and [contract timing example](docs/GAME_MANUAL.md#contract-lifecycle).
+
+The manual endpoint also requires all auction rounds to be closed; an early request returns HTTP 409:
+
+```bash
+curl -X POST http://localhost:8080/admin/game/{id}/start-game \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+---
+
+## 7. Monitor
+
+Organizers can open the admin dashboard, then select **Lobby** for phase, tick and team readiness, or the results/leaderboard pages for standings. Competitors connect and play through [the Player Console](http://localhost:8080/player/index.html).
+
+```
+http://localhost:8080/admin/dashboard.html
+```
+
+Lobby readiness as JSON: during LOBBY, `active` means the team has identified via `GET /teams/me`, and `connected` means it has a live SSE stream. Identification is preserved when the auction starts. Teams on the roster can also identify during AUCTION or PLAYING. Connect before the auction to avoid missing bids; roster selection alone does not count as participation.
+
+```bash
+curl http://localhost:8080/admin/lobby \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+Live leaderboard:
+
+```bash
+curl http://localhost:8080/leaderboard \
+  -H "X-Api-Key: spectator00000000000000000000000"
+```
+
+Final classifications refer to the current game: **DNS (Did not start)** means no identification, accepted bid or auction win; **DNQ (Did not qualify)** means the team identified or placed an accepted bid but won no store. **DSQ (Disqualified)** is set by the organizer and takes precedence. See the [manual's classification rules](docs/GAME_MANUAL.md#finished).
+
+Spectator SSE stream for monitoring alongside a running bot:
+
+```bash
+curl -N http://localhost:8080/stream -H "X-Api-Key: spectator00000000000000000000000"
+```
+
+Game state:
+
+```bash
+curl http://localhost:8080/game/state \
+  -H "X-Api-Key: spectator00000000000000000000000"
+```
+
+---
+
+## 8. Play by hand (Player Console)
+
+A human-playable browser client with a live request/response log — the fastest way to learn
+the API before writing a bot. Served same-origin by the game-server:
+
+```
+http://localhost:8080/player/index.html
+```
+
+For local practice, connect with a team key, open **Organizer controls**, enter `changeme-local` (or your `ADMIN_SECRET` override), and select **Start default game**. Connect opponents first; this action starts the auction immediately. Follow [Running order](#running-order-important) for the complete local setup.
+
+Connect with a team key and play the auction and game by hand — bid, sign/cancel supplier
+contracts, set prices — while every action shows the exact API call a bot would make. The map
+uses the bundled desert atlas or the selected map's uploaded geometry, with overlapping
+zones and live store ownership; no third-party map tiles are used at runtime. See
+[`player-console/README.md`](player-console/README.md).
+
+---
+
+## 9. Reset
+
+For the next match, finish or cancel the active game, then create and publish a new draft. Publication resets live state and opens a fresh LOBBY. Cancelling during AUCTION/PLAYING archives the current results, saves status `CANCELLED`, and sends phase `FINISHED` to players; cancelling a DRAFT/CREATED game does not produce a results snapshot.
+
+The manual reset endpoint clears live game state and returns to LOBBY:
+
+```bash
+curl -X POST http://localhost:8080/admin/reset \
+  -H "X-Admin-Secret: changeme-local"
+```
+
+This clears live auctions, contracts, inventory, prices and transactions; clears the selected map/roster and final leaderboard; resets ownership, ratings and the tick counter; zeroes balances and revenue; and marks teams as unidentified (`active: false`). Teams and saved game records remain. Existing SSE connections can remain connected.
+
+Finish or cancel the active game **before** using `/admin/reset` so its results are archived.
+
+---
+
+## Common pitfalls
+
+- **Stale API key** — a local server restart wipes H2. Seeded keys return to the table above; keys for newly created teams or reset credentials are lost. Recreate those teams and save their new keys.
+- **Bot misses auction** — start the bot *before* `start-auction` and verify it's connected/ready in the lobby. A team that missed the auction has no stores to trade from.
+- **Missing admin secret** — activate the `local` profile for local practice. Other non-test profiles require a random `ADMIN_SECRET`; Spring's generated security password is unrelated.
+- **H2 console** — disabled by default. To enable locally, set `development.h2-console-enabled: true` in [application-local.yml](game-server/src/main/resources/application-local.yml). Then open `http://localhost:8082` (JDBC URL: `jdbc:h2:mem:retailsim`, user `sa`, no password).
+
+---
+
+## REST API quick reference
+
+All examples below use Team Alpha (`alpha-key-0000000100000000000000`). Replace with your own key.
+
+Game reads require valid credentials. Before a game is published, local reads use the Default map; an unseeded environment can return empty world data. Publishing selects the game's map and roster. Trading requires the appropriate phase, a participating player team and ownership of the target store. Replace sample store, supplier and contract IDs with IDs returned by the API.
+
+```bash
+# Your team info
+curl http://localhost:8080/teams/me \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+
+# Current game phase and tick
+curl http://localhost:8080/game/state \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+
+# List suppliers
+curl http://localhost:8080/suppliers \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+
+# Sign a supplier contract (supplierId=1, storeId=2, 10 units/tick at 50/unit for 5 ticks)
+curl -X POST http://localhost:8080/contracts \
+  -H "X-Api-Key: alpha-key-0000000100000000000000" \
+  -H "Content-Type: application/json" \
+  -d '{"supplierId": 1, "storeId": 2, "quantityPerTick": 10, "offeredPrice": 50, "durationTicks": 5}'
+
+# Cancel a contract
+curl -X DELETE http://localhost:8080/contracts/7 \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+
+# Set pricing on a store (storeId=2)
+curl -X PUT http://localhost:8080/stores/2/pricing \
+  -H "X-Api-Key: alpha-key-0000000100000000000000" \
+  -H "Content-Type: application/json" \
+  -d '{"productCategory": "PRODUCE", "qualityTier": "STANDARD", "price": 60}'
+
+# Store details
+curl http://localhost:8080/stores/2 \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+
+# Leaderboard
+curl http://localhost:8080/leaderboard \
+  -H "X-Api-Key: alpha-key-0000000100000000000000"
+```
+
+### Team endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/teams/me` | team | Team info; identifies you in LOBBY, or in AUCTION/PLAYING if you are on the roster |
+| `PUT` | `/teams/me` | team | Set a unique display name during LOBBY |
+| `GET` | `/game/state` | team/admin | Current phase, tick and visible world data |
+| `GET` | `/game/map` | team/admin | Selected map ID and optional renderer geometry |
+| `GET` | `/stream` | team/admin (header) | SSE event stream |
+| `POST` | `/auction/bid` | team | Place a bid |
+| `GET` | `/suppliers` | team/admin | List suppliers for the selected map |
+| `GET` | `/admin/supplier-links` | team/admin | ACTIVE supplier/store/team links when player visibility is enabled; Spectator/admin also see QUEUED links |
+| `POST` | `/contracts` | team | Sign a supplier contract |
+| `DELETE` | `/contracts/{id}` | team | Cancel a contract |
+| `PUT` | `/stores/{id}/pricing` | team | Set store pricing |
+| `GET` | `/stores/{id}` | team/admin | Store details, subject to visibility settings |
+| `GET` | `/leaderboard` | team | Current rankings |
+
+### Admin endpoints
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `POST` | `/admin/game/init` | admin | Create a new game (DRAFT status) |
+| `GET` | `/admin/teams` | admin | List teams without API keys |
+| `POST` | `/admin/teams` | admin | Register a team; return its generated key once |
+| `POST` | `/admin/teams/bulk` | admin | Create 1–1,000 random player teams from an integer `count`; return all generated name/key pairs once |
+| `POST` | `/admin/teams/named-bulk` | admin | Create 1–30 houses from a `names` array; validate the entire batch and return all name/key pairs once |
+| `POST` | `/admin/teams/{id}/reset-key` | admin | Generate a new key for one team; return it once |
+| `POST` | `/admin/teams/reset-keys` | admin | Generate new keys for all teams; return them once |
+| `DELETE` | `/admin/teams` | admin | Delete eligible teams; return `deletedCount` and `skipped` teams with reasons |
+| `DELETE` | `/admin/teams/{id}` | admin | Delete an unused team and revoke its credential; 409 if referenced or connected |
+| `GET` | `/admin/games` | admin | List saved games, newest first |
+| `PUT` | `/admin/game/{id}` | admin | Replace a DRAFT game's settings and roster using the init request body |
+| `DELETE` | `/admin/game/{id}` | admin | Delete a DRAFT game |
+| `POST` | `/admin/game/{id}/publish` | admin | Publish game DRAFT → CREATED |
+| `POST` | `/admin/game/{id}/start-auction` | admin | Begin auction phase |
+| `POST` | `/admin/game/{id}/start-game` | admin | Start PLAYING only after all auction rounds close |
+| `POST` | `/admin/game/{id}/cancel` | admin | Cancel the game |
+| `GET` | `/admin/game/{id}/status` | admin | Game status and details |
+| `GET` | `/admin/game/{id}/results` | admin | Archived standings, stores and suppliers; `resultsAvailable: false` until a finished/cancelled snapshot exists |
+| `POST` | `/admin/game/{gameId}/team/{teamId}/disqualify` | admin | Set a participating team's classification to DSQ; body `{"reason": "..."}` |
+| `DELETE` | `/admin/game/{gameId}/team/{teamId}/disqualify` | admin | Clear a team's classification and disqualification reason |
+| `PATCH` | `/admin/game/{id}/competition-label` | admin | Set a competition label with `{"label": "..."}`; null/blank clears it |
+| `GET` | `/admin/competitions` | admin | List distinct competition labels |
+| `GET` | `/admin/competitions/{label}/classification` | admin | Round scores and overall standings for a competition; URL-encode the label |
+| `POST` | `/admin/start-auction` | admin | Begin auction phase (legacy entry point) |
+| `POST` | `/admin/start-game` | admin | Start PLAYING only after all auction rounds close |
+| `POST` | `/admin/reset` | admin | Reset game state |
+| `GET` | `/admin/status` | admin | Server status (phase, tick, SSE connections, lobby) |
+| `GET` | `/admin/lobby` | admin | Per-team lobby readiness (identified + connected) |
+| `POST` | `/admin/map/upload` | admin | Upload a ZIP map (multipart) |
+| `GET` | `/admin/maps` | admin | List all maps |
+| `GET` | `/admin/map/{id}` | admin | Map detail (counts) |
+| `GET` | `/admin/map/{id}/archive` | admin | Download the uploaded ZIP; 404 if no archive exists |
+| `GET` | `/admin/map/{id}/configuration` | admin | Saved `gameConfiguration` from `generation.json`; 404 if unavailable |
+| `DELETE` | `/admin/map/{id}` | admin | Delete a map; Default is protected, referenced maps return 409 |
+
+### Health and metrics endpoints
+
+These operational APIs use the same server port.
+
+| Method | Path | Auth | Description |
+|---|---|---|---|
+| `GET` | `/health` | none | Server health status; component details are hidden |
+| `GET` | `/metrics` | admin | List available metric names |
+| `GET` | `/metrics/{metricName}` | admin | Metric measurements and tags; optional `tag=key:value` filters |
+
+Auth headers: teams use `X-Api-Key: alpha-key-0000000100000000000000` (replace with your key); admin uses `X-Admin-Secret: changeme-local`.
+For SSE, use the same authentication header. URL credentials are rejected. Each identity has one stream: opening another with the same key replaces its existing connection. Use Spectator for monitoring alongside a bot. Streams default to a 30-minute lifetime and 15-second heartbeats; reconnect with backoff for a current snapshot. Request, contract, history and stream limits are configured in [application.yml](game-server/src/main/resources/application.yml).
+
+The game uses one product with uniform quality: `productCategory: PRODUCE`, `qualityTier: STANDARD`. `STANDARD` is a fixed API/storage identifier; players have no quality choice. All suppliers deliver this same product, and each store needs one selling price.
+
+API errors return JSON such as `{"error": "<message>"}`; game-rule errors also include a `code`. Field validation returns HTTP 400 with `{"errors": {"field": "message"}}`, while invalid JSON returns HTTP 400 with an `error` message.
+
+The write-request fields `price`, `offeredPrice`, `amount`, `quantityPerTick`, and `durationTicks` require JSON integers. Use `"amount": 125`; decimals (`125.0`, `125.9`), exponent notation (`1e2`), quoted numbers (`"125"`), and missing/null values are rejected. Values are never rounded or truncated.
+
+| Fields | Allowed range (inclusive) |
+|---|---|
+| Retail `price` | `1` to `1,000,000` |
+| Contract `offeredPrice` | Supplier's listed `pricePerUnit` to `1,000,000` |
+| Auction `amount` | Published `auctionSettings.minBid` to `auctionSettings.maxBid` (default `1` to `1,000,000`) |
+| Contract `quantityPerTick` | `1` to the chosen supplier's total `capacityPerTick` |
+| Contract `durationTicks` | `1` to `max(1, min(playingTicks, floor(playingTicks × maxContractDurationFraction)))`; the default fraction is `0.1` |
+
+Invalid numeric formats or out-of-range values return HTTP 400 without creating a bid/contract, charging the team, or changing an existing price. Valid integer requests still undergo the normal affordability and game-rule checks.
+
+Contract budgets default to 256 QUEUED/ACTIVE contracts and 5,000 total submitted contracts per team since reset, including cancelled/expired ones. Reaching either limit returns HTTP 429 with `CONTRACT_LIMIT`.
+
+The catalog is defined in [products.yaml](game-server/src/main/resources/config/products.yaml). The bundled [suppliers.yaml](game-server/src/main/resources/config/suppliers.yaml) defines seven suppliers with a combined capacity of **5,027 units per tick** and listed prices of **18–24** per unit, all supplying `PRODUCE/STANDARD`. Contract offers must meet the chosen supplier's listed price.
+
+Pricing rejects pairs outside the catalog with HTTP 400. Uploaded map ZIPs must also use the same pair in every supplier definition. Demand uses the average listed supplier price for the product in the selected map; inventory scoring uses its cheapest listed price.
+
+The catalog loads at startup; bundled map fixtures load only in local/test profiles. Existing database maps keep their stored definitions; editing YAML does not migrate them. Restart the local in-memory server for fresh bundled data. For a persistent database, upload a new map and select it for a new game. Startup validates all stored suppliers against the catalog, including inactive maps.
+
+---
+
+## Docs
+
+- Game manual: [`docs/GAME_MANUAL.md`](docs/GAME_MANUAL.md)
+- Bot README: [`playbot/README.md`](playbot/README.md)
+- Player console: [`player-console/README.md`](player-console/README.md)
+# The Spice Rush — Game Manual
+
+In the Spice Basin, each team is a house. Stores are outposts, suppliers are drills, and zone populations are tribes. The single product appears as Spice in the console; the API uses the identifiers `PRODUCE` and `STANDARD`.
+
+Write a **bot** — a program that connects to the server, reads game state, and acts automatically — to compete. You can also practice by hand using the [Player Console](../README.md#8-play-by-hand-player-console). The simulation runs in real time (2-second ticks by default); react to server events rather than a fixed clock of your own.
+
+---
+
+## How the Competition Works
+
+You get two things to develop against:
+
+- **The game server** — the same code that runs the competition. Run it with the `local` profile to develop and test. That profile uses an in-memory database, so every server restart is a clean slate.
+- **A reference "dumb" bot** — a naive agent that plays the whole game (bids, contracts, prices). Use it to learn the mechanics and as a sparring partner.
+
+**For local practice, start from the [Player Console](http://localhost:8080/player/index.html):**
+
+1. Start the server with the `local` profile using the [README setup instructions](../README.md#1-start-the-server-local).
+2. Open **http://localhost:8080/player/index.html**, enter a team key such as `alpha-key-0000000100000000000000`, and select **Connect to game**.
+3. Connect any opponents or reference bots with distinct team keys before starting.
+4. In the Player Console, open **Organizer controls**, enter `changeme-local` (or your `ADMIN_SECRET` override) in **Organizer secret**, and select **Start default game**. This creates and publishes a local game if needed, then starts the auction immediately. PLAYING begins automatically when the auction ends.
+
+Use the Player Console to bid, manage your stores, order supply and set prices. The [admin lobby](http://localhost:8080/admin/lobby.html) is for organizers to monitor readiness and manage a configured game. For custom maps or settings, follow the [README running order](../README.md#running-order-important). **On competition day** the organizers run the authoritative server and choose its game configuration.
+
+Local and hosted games use the same engine. Organizers can configure balances, timing, auction strategy, demand, ratings, contract limits, visibility, map and roster. Numbers below are server defaults unless marked as examples. The Player Console's **Start default game** shares Game Management's [local practice defaults](../README.md#local-practice-preset): **50 ticks at 2 seconds (100 seconds of PLAYING), 10-second auction rounds**, and the default demand, rating and contract settings used below. A previously published game keeps its own settings. The organizers provide the settings for your competition; use those values in the formulas. Request and stream budgets are server settings. Read effective auction values from `auctionSettings` in `GET /game/state` during LOBBY/AUCTION/PLAYING and obtain other game settings from the organizers.
+
+**Do not hardcode the map.** The local Default map comes from `game-server/src/main/resources/config` (`zones.yaml`, `stores.yaml`, `suppliers.yaml`). Organizers can upload and select a different map. Discover zones, populations, stores, shelf capacities and suppliers at runtime (`GET /game/state`, `GET /stores/{id}`, `GET /suppliers`).
+
+To run the server and reference bot, follow the project [README](../README.md).
+
+---
+
+## Your Team and API Key
+
+Your team is **pre-registered**. Organizers create one team per group and give you a name and an **API key** — there is no sign-up. Send the key as a header on every request:
+
+```
+X-Api-Key: <your-api-key>
+```
+
+URL credentials (`?apiKey=`) are **rejected** (400). Use the header for the SSE stream too.
+
+**Organizers and local testing:** Open **House Management** (`/admin/teams.html`) to create up to **30 houses with specific names**, one per line; blank lines are ignored. Names use the same validation as individual creation, with up to 40 characters each. An invalid or duplicate name rejects the whole batch. Keys are shown only after creation: save them using **Show all / Copy all**, then select the houses in **Game Management** when configuring a game. Individual creation and random batches are also available; see the [README](../README.md) for organizer setup.
+
+---
+
+## The Goal
+
+Run a retail business. Your score is your **net worth** at the end; competition standings also account for the classifications described below:
+
+```
+net worth = cash balance
+          + inventory on your shelves, valued at the lowest supplier price for the product
+          + refund value of your QUEUED/ACTIVE contracts (current cancellation value, incl. penalty)
+```
+
+CANCELLED/EXPIRED contracts contribute zero. Net worth is recomputed from live state every PLAYING tick (including the last), on leaderboard requests, and when a bot connects. It does not accumulate. Store purchase prices have no resale value in this formula; sales revenue is already reflected in cash. The final leaderboard is frozen when the game finishes.
+
+**Example:** cash of 10,000, 100 units of inventory valued at the map's cheapest supplier price of 18, and live contracts with a cancellation value of 1,200 give `10,000 + 100 × 18 + 1,200 = 13,000` points. The contract value already includes the cancellation penalty.
+
+---
+
+## Phases
+
+```
+LOBBY → AUCTION → PLAYING → FINISHED
+```
+
+The organizer creates a **DRAFT** game and publishes it as **CREATED**, selecting its map and roster and opening a fresh LOBBY. DRAFT/CREATED are saved-game statuses; players see the phase diagram above. Starting the auction assigns each participating team its starting balance. The server advances automatically to PLAYING when all rounds close and to FINISHED after the configured `playingTicks`. Cancelling during AUCTION or PLAYING saves the game as **CANCELLED**, stops simulation, and sends players a `tick` event with phase **FINISHED**. Cancelling a DRAFT/CREATED game leaves the live phase unchanged.
+
+Read `GET /game/state` at startup and reconnect. During LOBBY/AUCTION, use game-state reads and `auction` events for phase changes; continuous `tick` events arrive during PLAYING and carry its phase. The tick counter stays at 0 through the auction; the first simulation tick is 1.
+
+A well-formed bid, contract or price request in a disallowed phase returns **409** (`WRONG_PHASE`). Invalid/missing credentials return **401**; a non-participating or classified team gets **403**, and ownership failures can return **400**. Read endpoints still require credentials before a game is published; world reads use the local Default map or empty data where no map exists. Reading a store outside the selected map returns **404**; a contract or price write targeting an out-of-map store/supplier returns **409** (`OUTSIDE_GAME_MAP`).
+
+### LOBBY
+
+- Call `GET /teams/me` to mark your team **active** (identified), then open `GET /stream` to become **connected**. Only player teams in the game's configured roster can participate; connecting does not add you to it. Spectator is read-only.
+- Identification carries into the auction. If you join late, teams on the roster can still identify with `GET /teams/me` during AUCTION or PLAYING. An accepted bid also counts as participation in the current game, even without prior identification. Connect before the auction so you can bid in every round.
+- Optionally set a display name: `PUT /teams/me` `{ "displayName": "Trader" }` (**LOBBY only**). Names are trimmed, Unicode NFC, at most 40 code points, with at least one visible character. Control/direction characters → 400; a name matching another team's fixed or display name after case/whitespace/format normalization → 409 `DISPLAY_NAME_TAKEN`. Always use the stable `teamName` for identity.
+- Inspect the world before bidding: `GET /game/state` (stores/zones), `GET /stores/{id}` (shelf capacity). Map order does **not** predict auction order.
+
+### AUCTION
+
+Each store is auctioned **once**. The default strategy is **SEQUENTIAL**; organizers can choose **ZONE_PARALLEL** to offer groups of stores concurrently. Defaults: **100,000 starting cash, 10-second rounds, max 2 stores per team, 500 ms between admitted bid attempts, bids 1–1,000,000.** Read `auctionSettings` in `GET /game/state` for effective values. Store counts come from the map; participants come from the configured roster.
+
+- `auction` SSE events give round id, store, high bid, leader, and an absolute deadline. The server polls by default every 250 ms and broadcasts changed round state, so unchanged rounds do not emit on every poll. Snapshots can be stale; deadlines never extend; reconnect to recover.
+- Bid: `POST /auction/bid` `{ "roundId": <id>, "amount": <int> }`. Must be an affordable JSON **integer** above the current high bid and within bounds. Decimals, exponents, strings, null → 400. Equal bids are rejected. You cannot raise or withdraw a leading bid. Acceptance must land before the deadline, so allow for latency.
+- Every admitted attempt (even rejected ones) consumes the cooldown. Too-fast → **429** `BID_RATE_LIMITED` with `retryAfterMs`/`Retry-After`; reconnecting or changing rounds does not bypass it.
+- Errors: invalid bid/insufficient funds 400; bad key 401; non-participant 403; wrong phase/round, expiry, store-cap, or already-leading 409. On `GAME_RESET` (409) refresh state before retrying.
+- At closing, bids are tried from highest to lowest until a participating team below the store cap can pay. The winner pays its accepted bid once; other teams pay nothing. If no bid can win, the store stays unowned (no re-auction). **Keep cash for stock**; spending everything leaves you unable to buy goods. Contracts require PLAYING, which cannot begin until the auction finishes.
+
+In **ZONE_PARALLEL**, bids in other open rounds do not reserve cash or store slots. A batch closes in descending order of each round's highest bid, with ties resolved by the leading bid's timestamp. A team that wins one store may then lack cash or slots for another, allowing a lower bid to win there. `CLOSED` events report `winOutcome` (`HIGH_BIDDER`, `FALLBACK`, `NO_BIDS`, `NO_WINNER`); `currentLeader` and `currentHighBid` still describe the highest bid. Confirm the awarded owner with `GET /game/state` or `GET /stores/{id}`.
+
+### PLAYING
+
+Begins automatically when the auction completes. The main phase.
+
+**A tick** is one simulation step: the server advances the whole world at once (deliveries, contract activation/expiry, shopping, ratings), then broadcasts results. Everything "per tick" is measured in these steps, not seconds. Tick interval is configured per game (2 seconds by default); the README's custom game example uses 500 ms. Processing delays can affect wall-clock timing, so **pace off `tick` events**, each carrying the tick number.
+
+**Game length** is configured per game with the required `playingTicks` field (1–100,000). The nominal PLAYING duration is `playingTicks × tickIntervalMs / 1,000` seconds: the local default of 50 ticks at 2,000 ms gives 100 seconds (1 minute 40 seconds). Auction time and processing delays add to the total elapsed time.
+
+**Core loop:** win a store → set its price → sign a contract during PLAYING → wait for activation and deliveries → customers buy → you earn revenue. Prices can be set during AUCTION as soon as you own a store. Set them before the first delivery: stock with no price sells for free.
+
+**What the server does each tick, in order:**
+
+1. **Increment** the tick counter.
+2. **Deliver** goods from contracts already ACTIVE at the start of the tick, capped by shelf space.
+3. **Expire** overdue QUEUED contracts, then **activate** queued ones that fit in supplier capacity (highest `offeredPrice` first). Newly activated contracts deliver *next* tick.
+4. **Expire** ACTIVE contracts at `endTick` and release their supplier capacity.
+5. **Shop** — per zone, split population across stores by rating; max demand = `round(customers × DEMAND_PER_CUSTOMER)`; price reduces willing demand; stock is split across a store's zones; revenue credited to owners. Ratings are fixed during shopping.
+6. **Re-rate** — update each store's single shared rating once (fulfillment + price comparison), clamped to the floor/ceiling.
+7. **Score and finish if due** — recompute net worth; at `playingTicks`, archive results and freeze the final leaderboard after this tick's shopping and ratings.
+8. **Broadcast** `tick`, `zone-stats`, and each team's `market`/`contracts`, describing the completed tick. The last tick carries phase `FINISHED`.
+
+ACTIVE contracts get their last delivery on the tick that reaches `endTick`. Because queue activation runs before ACTIVE expiry, capacity released by expiry becomes available to queued contracts on the following tick.
+
+**What your bot should do each tick (or every few):** read `market` (shelf fill, rating); sign replacement supply before contracts expire; tune prices using observed revenue, inventory and ratings; avoid empty shelves (stockout → rating drop) and overflowing shelves (wasted prepaid goods). Contracts cannot be edited. To change supplier, quantity or offer, submit a new contract; cancel an unwanted live contract separately, paying the cancellation penalty.
+
+### FINISHED
+
+The game ends **automatically** after the final tick's deliveries, shopping and ratings. The final score includes the cancellation value of contracts still QUEUED/ACTIVE; finishing does not automatically cancel them or credit those refunds to cash. Stop gameplay actions when you receive phase `FINISHED` and disconnect cleanly.
+
+Final results may include these classifications:
+
+- **DNS — Did not start:** The team did not identify, place an accepted bid or win a store in this game. Being selected for the roster alone does not count as starting.
+- **DNQ — Did not qualify:** The team identified or placed an accepted bid in this game but won no store, so it cannot trade during PLAYING. Late identification and accepted bids count too.
+- **DSQ — Disqualified:** The organizer has disqualified the team, for example because of a competition rule violation. DSQ takes precedence over DNS/DNQ and remains in the final results unless the organizer clears it.
+
+Participation in an earlier game does not count toward this game's classification. A team that wins a store receives neither DNS nor DNQ. These classifications are separate from the team's score. Classified teams cannot take gameplay actions.
+
+The live/final `/leaderboard` sorts by score and includes classification metadata. Combined competition standings use each team's worst classification across rounds, ordered unclassified → DNQ → DNS → DSQ, then total score within each group.
+
+---
+
+## Connecting — SSE Stream
+
+Your primary input. Connect and reconnect with backoff.
+
+```
+GET /stream
+X-Api-Key: <your-key>
+```
+
+Named events:
+
+| Event | Scope | Contents |
+|---|---|---|
+| `tick` | public | tick number, phase, leaderboard (participating player teams: teamName, score, balance, totalRevenue, classificationStatus, dsqReason) |
+| `market` | **your team** | your stores: rating, shelfCapacity, usedShelfSpace, inventory |
+| `contracts` | **your team** | your QUEUED/ACTIVE contracts (full detail) + compact `expired`/`cancelled` ID arrays |
+| `auction` | public | roundId, storeName, shelfCapacity, currentHighBid, currentLeader, endsAtEpochMs, status, zoneNames, winOutcome (AUCTION only) |
+| `zone-stats` | public | all zones: population, and each store's rating + owner |
+| `heartbeat` | — | keep-alive, empty JSON object |
+
+On connect you get a snapshot (`tick`, your `market`/`contracts`, and any open `auction` rounds). Reconnect to recover missed state. Streams expire after 30 min; heartbeats every 15 s. Reconnect opens share a per-team allowance (12/min, burst 12, refill 1/5 s). One stream per key — a new open replaces the old.
+
+**Rate limits (all phases):** 1,000 requests/s per team (burst 2,000). Writes (POST/PUT/DELETE) additionally capped at 100/s (burst 200) and also count toward the 1,000/s. SSE events don't count. Over either limit → 429 with `Retry-After` — honor it. The auction bid cooldown is separate. Prefer SSE over polling; send price updates only when your strategy changes.
+
+These budgets are configurable. Shared IP authentication limits, stream capacity and JSON size limits also apply; see [application.yml](../game-server/src/main/resources/application.yml).
+
+---
+
+## Supplier Contracts
+
+Suppliers are wholesalers. Every supplier delivers `PRODUCE`/`STANDARD` and differs in **listed price** and **capacity**. The bundled local map has **seven suppliers**, prices **18–24**, and combined capacity of **5,027 units per tick**. Names imply nothing about product or quality. Query `GET /suppliers` at runtime for the live list (ids, product, price, total and used capacity).
+
+Sign a contract:
+
+```
+POST /contracts
+{
+  "supplierId": <id>,
+  "storeId": <your store id>,
+  "quantityPerTick": <units per tick>,
+  "offeredPrice": <what you pay per unit, per tick>,
+  "durationTicks": <how many ticks the contract runs>
+}
+```
+
+All five fields require positive JSON **integers** (no decimals/exponents/quotes). Quantity, price and duration also have these constraints, each → 400 without charging:
+
+- **`offeredPrice`** must be **≥ the supplier's listed `pricePerUnit`** and ≤ 1,000,000. You cannot undercut the listed price — you can only offer at or above it to compete for capacity.
+- **`quantityPerTick`** ≤ the supplier's total `capacityPerTick`.
+- **`durationTicks`** ≤ `max(1, min(playingTicks, floor(playingTicks × maxContractDurationFraction)))`; the default fraction is **0.1** (10% of the total configured game ticks), giving a **5-tick maximum** in the default 50-tick local game. The cap is based on the full game length, so a contract can extend past the final tick. Over the cap → 400 naming the limit.
+
+**Full cost is charged immediately:** `offeredPrice × quantityPerTick × durationTicks`. The contract starts **QUEUED**.
+
+### Contract lifecycle
+
+Four states; `QUEUED → ACTIVE → EXPIRED`, or `QUEUED → EXPIRED`, or early `→ CANCELLED`. EXPIRED/CANCELLED are terminal.
+
+- **QUEUED** — prepaid, waiting for capacity. Each tick the server considers a supplier's queued contracts by `offeredPrice` descending. A contract must fit entirely in remaining capacity; a smaller, lower offer can activate if a larger one does not fit. Higher offers do not displace ACTIVE contracts. Delivers nothing. Expires at `endTick` (before activation) with **no refund** if still waiting. `endTick = submittedTick + durationTicks` stays fixed when the contract activates.
+- **ACTIVE** — activation records `startTick` and reserves `quantityPerTick` from the supplier's shared pool. The first delivery is at `startTick + 1`, and the last is at `endTick` if play continues that long. Each delivery is capped by remaining shelf space; **overflow is discarded, no refund**. Queue time therefore reduces the number of deliveries, while the full submitted duration was prepaid.
+- **EXPIRED** — reached at `endTick`. No refund (incl. undelivered goods); delivered stock stays. Contributes zero to score.
+- **CANCELLED** — via `DELETE /contracts/{id}` (PLAYING, your own contracts only). Refund with penalty (default **20%**, `game.contract-cancel-penalty-percent`):
+  ```
+  remainingTicks = durationTicks                                   (QUEUED, before endTick)
+                 = 0                                               (unstarted, at/after endTick)
+                 = max(0, durationTicks − (currentTick − startTick)) (ACTIVE)
+  remainingCost  = offeredPrice × quantityPerTick × remainingTicks
+  refund         = clamp(remainingCost − floor(remainingCost × penaltyPercent/100), 0, originalCost)
+  ```
+  ACTIVE capacity is released immediately; delivered goods are kept. The refund equals the contract's current score value, so cancelling an ACTIVE contract is score-neutral at that instant and converts future deliveries into cash.
+
+**Timing and refund example:** submit 10 units/tick at 50/unit for 5 ticks after tick 10, paying `10 × 50 × 5 = 2,500`. Its fixed `endTick` is 15. If it activates at tick 11, it delivers on ticks 12–15: four deliveries, at most 40 units. If it stays QUEUED until tick 15, it expires with no delivery or refund. A `durationTicks` of 1 always expires before it can activate.
+
+If that ACTIVE contract is cancelled after tick 13, the refund formula uses `5 − (13 − 11) = 3` remaining ticks, giving `3 × 10 × 50 × 0.8 = 1,200` at the default penalty. Refunds measure elapsed time from activation (`startTick`).
+
+**Observe:** `GET /suppliers` shows each supplier's `capacityPerTick` and `usedCapacity` (ACTIVE only). Individual player contracts arrive through the `contracts` SSE event; there is no `GET /contracts`. Deduplicate `expired`/`cancelled` IDs, which are sent once per connection and replayed from retained history on reconnect. Clear local contract history on game reset.
+
+Rivals' individual queued contracts are private. Organizers can enable aggregate `queuedQuantity` in `GET /suppliers` via `exposeQueuedDemand`; it is hidden by default. Supplier-association visibility can expose active supplier/team links (see the API reference).
+
+You can hold contracts across multiple suppliers/stores. Defaults allow **256 QUEUED/ACTIVE contracts** and **5,000 total submitted contracts per team since reset**, including cancelled/expired ones. Reaching either budget returns **429** `CONTRACT_LIMIT`.
+
+---
+
+## Setting Prices
+
+One selling price per store for `PRODUCE`/`STANDARD`:
+
+```
+PUT /stores/{storeId}/pricing
+{ "productCategory": "PRODUCE", "qualityTier": "STANDARD", "price": <int 1..1,000,000> }
+```
+
+Integer only; decimals/exponents/quotes/null/out-of-range → 400, price unchanged. **No price set → sells at 0** (customers take goods free). Allowed in **AUCTION or PLAYING**, on stores you own.
+
+A price is a **persistent setting**, not a per-tick action — set once, it stays until you overwrite it. Each tick's shopping/rating reads whatever is stored at that instant. A "set and leave" bot is valid but won't adapt as rivals move the zone average; re-price to react.
+
+By default, players can read prices and inventory only for their own stores. Organizers can enable `publicStoreVisibility` to reveal other stores' prices and inventory. Public `zone-stats` contains ratings and owners; price visibility follows the game settings on the REST reads.
+
+---
+
+## How Customers Shop
+
+Each tick, a zone's customers are split across its **owned, participating stores**, proportional to rating: `customers = round(zonePopulation × storeRating / sumOfEligibleStoreRatings)`. A store rated 4.0 gets approximately twice the customers of one rated 2.0, subject to rounding. Counts are rounded independently, so their sum can differ slightly from the zone population. Unowned stores get no customers.
+
+Demand is **price-elastic**. The product's **reservation price** is `k × wholesaleCost`, where `wholesaleCost` is the average listed supplier price for the product in the selected map and `k` is `demandElasticityK` (default 3). Willing demand falls from max at price 0 to zero at the reservation price, rounded to whole units:
+
+```
+maxDemand     = round(customers × DEMAND_PER_CUSTOMER)      (DEMAND_PER_CUSTOMER default 1.5)
+willingDemand = round(maxDemand × max(0, 1 − yourPrice / reservationPrice))
+sold          = min(willingDemand, stock allocated to this zone)
+revenue       = price × sold, credited to you
+```
+
+- Price **at or above** the reservation price → willing demand 0 → you sell nothing regardless of stock.
+- With ample stock and fixed customer allocation, revenue peaks around **half the reservation price**. Limited stock and changing ratings can shift the best price.
+
+A store serving multiple zones has **one shared shelf**: stock is split across zones proportional to willing demand (whole units, leftovers to largest fractional shares, ties to lower zone id). For example, 7 available units and zone demands of 40 and 60 yield shares of 2.8 and 4.2, allocated as **3 and 4 units**. Zone processing order gives no priority. Demand is computed even before a store's first delivery — a never-stocked store with willing customers takes the same stockout penalty as one that ran out.
+
+---
+
+## How Ratings Work
+
+Every store begins the auction at the game's configured `initialRating` (**3.0** by default). Changing this setting while the game is a DRAFT updates the starting rating for all its stores, including newly selected stores. Ratings are clamped after each tick to the game's floor and ceiling (**0.5 to 5.0** by default). Each store has **one shared rating** across all its zones.
+
+Two signals combine:
+
+**1. Fulfillment.** Sum willing demand and units sold across the store's served zones:
+
+```
+gap = unitsSold / willingDemand − FULFILLMENT_TARGET          (FULFILLMENT_TARGET default 0.8)
+fulfillmentAdjustment = gap × (gap ≥ 0 ? FULFILLMENT_REWARD_SCALE : STOCKOUT_PENALTY_SCALE)
+```
+There is no jump at the target. With defaults (target 0.8, reward 0.02, penalty 0.05): serving 100% → +0.004, 90% → +0.002, 80% → 0, 50% → −0.015, 0% → −0.04. A store with no willing demand that tick gets zero. The penalty is measured against **willing** demand — pricing high so few want to buy, then serving them, is **not** a stockout.
+
+**2. Price comparison.** Per zone, the server computes the units-sold-weighted average `PRODUCE` price; selling below the local average helps, above hurts:
+
+```
+localPriceDelta = (zoneAverage − yourPrice) / zoneAverage × RATING_DELTA_SCALE   (default 0.05)
+priceAdjustment = Σ(unitsSold × localPriceDelta) / totalUnitsSold
+```
+Each zone's price delta is zero unless **≥2 stores** sell `PRODUCE` there, and zero if its average price is zero. Sum over the zones where this store sold; `totalUnitsSold` is the store's total across all its zones. If the store sold nothing, its price adjustment is zero. Only actual sales count.
+
+```
+newRating = clamp(startRating + fulfillmentAdjustment + priceAdjustment, floor, ceiling)
+```
+
+**Worked example:** use one zone of 200 customers, two stores rated 3.0, average listed wholesale price 20, and the default demand/rating settings. Each store gets 100 customers, so maximum demand is 150. The reservation price is `3 × 20 = 60`. Stocks below are available after deliveries.
+
+| Calculation | Store A | Store B |
+|---|---|---|
+| Selling price | 20 | 40 |
+| Willing demand | `round(150 × (1 − 20/60)) = 100` | `round(150 × (1 − 40/60)) = 50` |
+| Stock / units sold | 80 / 80 | 50 / 50 |
+| Revenue | `80 × 20 = 1,600` | `50 × 40 = 2,000` |
+| Fulfillment adjustment | `(0.8 − 0.8) × 0.02 = 0` | `(1 − 0.8) × 0.02 = +0.004` |
+| Price adjustment | approximately `+0.013889` | approximately `−0.022222` |
+| Next rating | approximately **3.013889** | approximately **2.981778** |
+
+The sales-weighted zone average is `(80 × 20 + 50 × 40) / 130 ≈ 27.692308`. Each store sells only in this zone, so its price adjustment is `(27.692308 − price) / 27.692308 × 0.05`. Keep full precision until the final result.
+
+Higher rating → more customers next tick → more demand to sell into, so rating compounds. Serve demand reliably and price competitively to climb.
+
+---
+
+## The Map
+
+The basin is divided into **zones**, each with a population and a set of stores; some stores serve multiple zones and face different rivals in each. Each store has a **shelf capacity** — the maximum `PRODUCE` units it can hold from all suppliers combined. Deliveries use remaining shelf space; overflow is discarded. The bundled local map has **eight zones and 24 stores**. Read the selected map from `GET /game/state` and `GET /stores/{id}`; do not hardcode names, ids, populations or capacities. Map size and team roster are independent. Unbid stores stay unowned and earn nothing.
+
+---
+
+## API Reference (per phase)
+
+The tables below cover player APIs. See the [README API reference](../README.md#rest-api-quick-reference) for the complete catalog, including organizer, health and metrics endpoints.
+
+Send `X-Api-Key` on every call. Bot action IDs and numeric body fields require JSON integers; wrong phase → 409 `WRONG_PHASE`, bad key → 401, non-participant/classified team → 403, not-owner → 400. Display-name updates in the wrong phase return 409 without a game-rule code.
+
+### Reads — any phase (degrade gracefully before an active game)
+
+| Method | Endpoint | Returns |
+|---|---|---|
+| `GET` | `/teams/me` | `{teamName, displayName, balance}`; identifies you in LOBBY, or in AUCTION/PLAYING if you are on the roster |
+| `GET` | `/game/state` | phase, tick, `auctionSettings`, stores (rating, owner, visible pricing/financials), zones |
+| `GET` | `/stores/{id}` | store detail: rating, shelf capacity; stock/price per visibility (404 if not in map) |
+| `GET` | `/suppliers` | suppliers: product, listed price, total + used capacity |
+| `GET` | `/leaderboard` | participating player teams: score, balance, totalRevenue and classification |
+| `GET` | `/game/map` | selected map ID and optional renderer geometry (`{mapId, data}`); `data` can be null |
+| `GET` | `/stream` | SSE stream (see above); connect with header, reconnect on close |
+
+> `GET /admin/supplier-links` exposes ACTIVE supplier→store→team links to players only when `playerSupplierAssociationsVisibility` is enabled (off by default); otherwise it returns 403. Spectator and admin can also view QUEUED links. Derive ordinary capacity and ownership data from `GET /suppliers`, `zone-stats` and `game/state`.
+
+### LOBBY
+
+| Method | Endpoint | Body | Notes |
+|---|---|---|---|
+| `PUT` | `/teams/me` | `{ displayName }` | **LOBBY only.** Unique display name; 409 `DISPLAY_NAME_TAKEN` on clash. |
+
+### AUCTION
+
+| Method | Endpoint | Body | Notes |
+|---|---|---|---|
+| `POST` | `/auction/bid` | `{ roundId, amount }` | **AUCTION only.** Integer `amount`, above high bid, within bounds, affordable. Cooldown + 429. |
+| `PUT` | `/stores/{id}/pricing` | `{ productCategory, qualityTier, price }` | Owned store; allowed in **AUCTION or PLAYING**. |
+
+### PLAYING
+
+| Method | Endpoint | Body | Notes |
+|---|---|---|---|
+| `POST` | `/contracts` | `{ supplierId, storeId, quantityPerTick, offeredPrice, durationTicks }` | **PLAYING only.** Own the store; `offeredPrice ≥ supplier price`; within capacity + duration caps; full cost charged up front. |
+| `DELETE` | `/contracts/{id}` | — | **PLAYING only.** Your own contract; refund with penalty. |
+| `PUT` | `/stores/{id}/pricing` | `{ productCategory, qualityTier, price }` | Owned store (also AUCTION). |
+
+*(Organizer API calls generally require `X-Admin-Secret`. `/admin/supplier-links` follows the viewing rules above; admin HTML pages are public.)*
+
+---
+
+## Common Mistakes
+
+- **Connecting late** — you can still identify during AUCTION/PLAYING if you are on the roster, but closed auction rounds do not reopen. Connect and open `/stream` in LOBBY to catch every round.
+- **Offering below the supplier's listed price** — rejected with 400; your `offeredPrice` must be **≥** `pricePerUnit`.
+- **Not setting a price** — goods sell at 0, you earn nothing.
+- **Over-ordering `quantityPerTick`** beyond shelf capacity — overflow is discarded, still paid for.
+- **Underbidding `offeredPrice`** vs rivals — contract sits QUEUED, no goods, money locked.
+- **Spending all cash in the auction** — can't sign contracts afterward.
+- **Expecting a delivery from `durationTicks: 1`** — it expires in the queue before activation.
+- **Requesting too long a `durationTicks`** — capped at a fraction of the game (default 10%); over-cap requests are rejected.
+- **Reacting too slowly in the auction** — rounds default to 10 seconds but can be shorter; honor each event's deadline and the cooldown, and allow for latency.
+- **Dropping SSE without reconnect** — missed events may carry a new round or phase; reconnect with backoff and refresh.
+# Playbot
+
+One Go reference bot that bids in auctions, signs supplier contracts and sets prices automatically. Requires Go 1.22+.
+
+1. Start the server and initialize/publish a game in **LOBBY**.
+2. From the repository root, run:
+
+   ```sh
+   cd playbot
+   go run ./cmd/bot --api-key alpha-key-0000000100000000000000
+   ```
+
+3. Wait until the team shows **connected (ready)** in the admin lobby, then start the auction.
+
+The example uses the seeded local Team Alpha key and `http://localhost:8080`. For another server/team, use `--server https://YOUR_SERVER --api-key YOUR_TEAM_KEY`.
+
+The bot exits when the game finishes. Press **Ctrl+C** to stop it early. To run several instances, use a separate terminal and team key for each.
+
+Add `--log-level debug` for detailed logs. Adjust bidding with `--bid-multiplier` (default `0.3`) and pricing with `--price-margin` (default `1.2`). Show all options with:
+
+```sh
+go run ./cmd/bot --help
+```
+// Command bot is the playbot entry point.
+// Run with --help to see all available flags.
+package main
+
+import (
+	"context"
+	"flag"
+	"log/slog"
+	"os"
+	"os/signal"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/hackathon/playbot/internal/client"
+	"github.com/hackathon/playbot/internal/game"
+	"github.com/hackathon/playbot/internal/strategy"
+)
+
+func main() {
+	// --- Parse CLI flags ---
+	// flag.String/Float64/Int register a flag and return a pointer to its value.
+	// The value is filled in after flag.Parse() is called below.
+	serverURL    := flag.String("server",         "http://localhost:8080", "Game server base URL")
+	apiKey       := flag.String("api-key",        "",                      "Team API key (required)")
+	bidMult      := flag.Float64("bid-multiplier", 0.3,                    "Fraction of balance to bid (0.0–1.0)")
+	priceMargin  := flag.Float64("price-margin",   1.2,                    "Price markup over supplier cost (e.g. 1.2 = +20%)")
+	contractQty  := flag.Int("contract-qty",        10,                    "Units per tick per supplier contract")
+	contractDur  := flag.Int("contract-dur",         20,                   "Duration in ticks per supplier contract")
+	maxContracts := flag.Int("max-contracts",         3,                   "Max simultaneous active contracts")
+	logLevel     := flag.String("log-level",        "info",                "Log level: debug, info, or error")
+
+	flag.Parse()
+
+	if *apiKey == "" {
+		slog.Error("--api-key is required")
+		os.Exit(1)
+	}
+
+	// Configure structured logging (slog is Go's built-in structured logger).
+	level := slog.LevelInfo
+	switch *logLevel {
+	case "debug":
+		level = slog.LevelDebug
+	case "error":
+		level = slog.LevelError
+	}
+	slog.SetDefault(slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level})))
+
+	slog.Info("starting playbot", "server", *serverURL)
+
+	// --- Bootstrap ---
+	// context.Background() is the root context. We'll cancel it on shutdown.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	c := client.New(*serverURL, *apiKey)
+
+	// Fetch the supplier list once at startup. It never changes.
+	suppliers, err := c.GetSuppliers(ctx)
+	if err != nil {
+		slog.Error("failed to fetch suppliers", "err", err)
+		os.Exit(1)
+	}
+	slog.Info("loaded suppliers", "count", len(suppliers))
+
+	// Resolve the real team name — the leaderboard uses the team name, not the API key.
+	me, err := c.GetMe(ctx)
+	if err != nil {
+		slog.Error("failed to fetch team info", "err", err)
+		os.Exit(1)
+	}
+	slog.Info("team identified", "name", me.TeamName, "balance", me.Balance)
+
+	// Check the current phase before committing to the game loop.
+	// If the game is already over there's nothing to do; if it's past LOBBY
+	// the bot has joined late and will miss the auction (and thus any store).
+	if state, err := c.GetGameState(ctx); err != nil {
+		slog.Warn("could not fetch game state at startup", "err", err)
+	} else {
+		switch state.Phase {
+		case "FINISHED":
+			slog.Info("game already finished — nothing to do, exiting", "phase", state.Phase)
+			os.Exit(0)
+		case "AUCTION":
+			slog.Warn("joined after the auction started — may miss rounds and win fewer/no stores", "phase", state.Phase)
+		case "PLAYING":
+			slog.Warn("joined during PLAYING — too late for the auction, so no store; bot will spectate and no-op", "phase", state.Phase)
+		}
+	}
+
+	gameState := game.New(me.TeamName, me.Balance, suppliers)
+
+	cfg := strategy.Config{
+		BidMultiplier: *bidMult,
+		PriceMargin:   *priceMargin,
+		ContractQty:   *contractQty,
+		ContractDur:   *contractDur,
+		MaxContracts:  *maxContracts,
+	}
+	strat := strategy.New(cfg, c, gameState)
+
+	// --- Start SSE goroutine ---
+	events := c.StreamEvents(ctx)
+
+	// tickCh signals the strategy goroutine that a new tick has arrived.
+	// Buffered size 1: if the strategy is still busy, we skip the current tick
+	// rather than queuing up a backlog.
+	tickCh := make(chan struct{}, 1)
+
+	// finished is closed once we observe the game entering the FINISHED phase,
+	// so the bot can shut itself down instead of waiting for a signal.
+	// It may be closed from either the SSE dispatch goroutine or the phase
+	// watchdog below, so guard the close with sync.Once.
+	finished := make(chan struct{})
+	var finishOnce sync.Once
+	markFinished := func() { finishOnce.Do(func() { close(finished) }) }
+
+	// SSE dispatch goroutine: apply every event to game state,
+	// and signal tickCh on TickEvents.
+	go func() {
+		for ev := range events {
+			gameState.Apply(ev)
+			if ev.Tick != nil || ev.Auction != nil {
+				// Non-blocking send: drop the signal if channel is full.
+				select {
+				case tickCh <- struct{}{}:
+				default:
+				}
+			}
+			// Once the game is over there's nothing left to do — tell main to exit.
+			if ev.Tick != nil && ev.Tick.Phase == "FINISHED" {
+				markFinished()
+			}
+		}
+	}()
+
+	// Phase watchdog: independently poll /game/state so the bot still shuts down
+	// cleanly if it misses the one-shot FINISHED event (e.g. a network blip right
+	// as the game ends). Belt-and-suspenders on top of the SSE FINISHED detection.
+	go func() {
+		ticker := time.NewTicker(5 * time.Second)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-finished:
+				return
+			case <-ticker.C:
+				if st, err := c.GetGameState(ctx); err == nil && st.Phase == "FINISHED" {
+					slog.Info("phase watchdog detected FINISHED")
+					markFinished()
+					return
+				}
+			}
+		}
+	}()
+
+	// --- Start strategy goroutine ---
+	go func() {
+		// 'range tickCh' receives from the channel until it is closed.
+		for range tickCh {
+			strat.OnTick(ctx)
+		}
+	}()
+
+	// --- Wait for shutdown ---
+	// Exit when the game finishes, or when the user presses Ctrl+C (SIGINT) /
+	// the process receives SIGTERM (e.g. from 'kill' or Docker stop).
+	sigCh := make(chan os.Signal, 1)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	select {
+	case <-finished:
+		slog.Info("game finished — disconnecting")
+	case <-sigCh:
+		slog.Info("shutting down")
+	}
+	cancel() // cancels ctx, which stops the SSE reader and strategy goroutine
+}
+// Package strategy contains the bot's decision logic.
+// The NaiveStrategy is intentionally simple — it's meant to be readable,
+// not competitive. A smarter bot would extend or replace this.
+package strategy
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+
+	"github.com/hackathon/playbot/internal/client"
+	"github.com/hackathon/playbot/internal/game"
+)
+
+// Config holds the numeric knobs that control the bot's behavior.
+// These are set from CLI flags in main.go.
+type Config struct {
+	BidMultiplier float64 // fraction of balance to bid in auctions
+	PriceMargin   float64 // markup over supplier cost (e.g. 1.2 = 20% above cost)
+	ContractQty   int     // units per tick per supplier contract
+	ContractDur   int     // duration in ticks per supplier contract
+	MaxContracts  int     // max simultaneous active+queued contracts
+}
+
+// NaiveStrategy plays the game with simple fixed rules.
+type NaiveStrategy struct {
+	cfg    Config
+	client *client.Client
+	state  *game.State
+
+	// lastBidRounds tracks round IDs we already placed a bid on this auction
+	// phase to avoid spamming bids every tick for the same round.
+	lastBidRounds map[int64]bool
+
+	// pendingBids counts successful PlaceBid calls that have not yet been
+	// confirmed via SSE (i.e. WonStores hasn't caught up yet). Used together
+	// with WonStores to stop bidding as soon as we've placed one winning bid,
+	// without waiting for the SSE round-trip.
+	pendingBids int
+
+	// pricedSlots tracks which (storeId, category, tier) combinations have
+	// already been priced so we don't spam the server with repeat calls.
+	// map key format: "storeId:productCategory:qualityTier"
+	// This is intentionally never reset — prices don't change during a game.
+	pricedSlots map[string]bool
+}
+
+// New creates a NaiveStrategy.
+func New(cfg Config, c *client.Client, s *game.State) *NaiveStrategy {
+	return &NaiveStrategy{
+		cfg:           cfg,
+		client:        c,
+		state:         s,
+		lastBidRounds: make(map[int64]bool),
+		pricedSlots:   make(map[string]bool),
+	}
+}
+// OnTick is called once per game tick. It reads the current game state,
+// decides what to do, and fires the appropriate REST calls.
+func (n *NaiveStrategy) OnTick(ctx context.Context) {
+	// Take a consistent snapshot — this copies the state so we don't need
+	// to hold any lock while we do our decision logic.
+	snap := n.state.Snapshot()
+
+	slog.Debug("tick", "tick", snap.Tick, "phase", snap.Phase, "balance", snap.Balance,
+		"stores", len(snap.MyStores), "wonStores", snap.WonStores, "contracts", len(snap.Contracts))
+
+	switch snap.Phase {
+	case "AUCTION":
+		n.handleAuction(ctx, snap)
+	case "PLAYING":
+		n.handleContracts(ctx, snap)
+		n.handlePricing(ctx, snap)
+	case "FINISHED":
+		n.logFinalPosition(snap)
+	}
+}
+
+// handleAuction decides whether to bid and how much, iterating all open rounds.
+func (n *NaiveStrategy) handleAuction(ctx context.Context, snap game.Snapshot) {
+	if len(snap.ActiveAuctions) == 0 {
+		return // no auction rounds open right now
+	}
+
+	for _, auction := range snap.ActiveAuctions {
+		n.handleSingleAuction(ctx, snap, auction)
+	}
+}
+
+// handleSingleAuction runs the bid logic for one open auction round.
+func (n *NaiveStrategy) handleSingleAuction(ctx context.Context, snap game.Snapshot, auction *client.AuctionEvent) {
+	// Sit out if we're already leading this round — no point outbidding ourselves.
+	if auction.CurrentLeader == snap.TeamName {
+		slog.Debug("auction: sitting out, already leading", "store", auction.StoreName)
+		return
+	}
+
+	// Sit out on unrestricted rounds once we have (or expect to have) a store.
+	// pendingBids covers the window between a successful PlaceBid call and the SSE
+	// confirmation that increments WonStores — prevents winning multiple stores in
+	// fast successive rounds before SSE catches up.
+	if snap.WonStores+n.pendingBids > 0 && !auction.Restricted {
+		slog.Debug("auction: sitting out, already own a store", "wonStores", snap.WonStores, "pendingBids", n.pendingBids)
+		return
+	}
+
+	// Don't bid again on a round we already bid on (but lost the lead on).
+	if n.lastBidRounds[auction.RoundId] {
+		slog.Debug("auction: already bid this round", "roundId", auction.RoundId)
+		return
+	}
+
+	// Bid a fixed fraction of our balance, but always above the current high bid.
+	amount := int64(float64(snap.Balance) * n.cfg.BidMultiplier)
+	if amount <= auction.CurrentHighBid {
+		amount = auction.CurrentHighBid + 1
+	}
+	if amount < 1 {
+		amount = 1
+	}
+
+	slog.Info("auction: placing bid", "store", auction.StoreName, "amount", amount, "currentHigh", auction.CurrentHighBid)
+	if err := n.client.PlaceBid(ctx, auction.RoundId, amount); err != nil {
+		slog.Warn("auction: bid failed", "err", err)
+		return
+	}
+	n.lastBidRounds[auction.RoundId] = true
+	n.pendingBids++ // optimistic: treat this as a won store until SSE confirms
+}
+
+// handleContracts signs supplier contracts up to the configured maximum.
+func (n *NaiveStrategy) handleContracts(ctx context.Context, snap game.Snapshot) {
+	if len(snap.MyStores) == 0 {
+		return // can't contract without a store to deliver to
+	}
+	storeId := snap.MyStores[0].StoreId // deliver to our first store
+
+	// Build a supplier lookup so we can resolve category+tier from supplierId.
+	supplierById := make(map[int64]client.Supplier, len(snap.Suppliers))
+	for _, s := range snap.Suppliers {
+		supplierById[s.Id] = s
+	}
+
+	// Count contracts that are still alive (ACTIVE or QUEUED).
+	activeCount := 0
+	coveredCategories := make(map[string]bool)
+	for _, c := range snap.Contracts {
+		if c.Status == "ACTIVE" || c.Status == "QUEUED" {
+			activeCount++
+			if sup, ok := supplierById[c.SupplierId]; ok {
+				coveredCategories[sup.ProductCategory+":"+sup.QualityTier] = true
+			}
+		}
+	}
+
+	if activeCount >= n.cfg.MaxContracts {
+		return // already at the limit
+	}
+
+	// Try to add contracts up to the limit, one per uncovered supplier.
+	for _, sup := range snap.Suppliers {
+		if activeCount >= n.cfg.MaxContracts {
+			break
+		}
+		key := sup.ProductCategory + ":" + sup.QualityTier
+		if coveredCategories[key] {
+			continue // already have a contract covering this category+tier
+		}
+
+		req := client.ContractRequest{
+			SupplierId:      sup.Id,
+			StoreId:         storeId,
+			QuantityPerTick: n.cfg.ContractQty,
+			OfferedPrice:    sup.PricePerUnit, // offer exactly cost; server sorts by offered price DESC
+			DurationTicks:   n.cfg.ContractDur,
+		}
+		slog.Info("contracts: submitting", "supplier", sup.Name, "category", sup.ProductCategory, "tier", sup.QualityTier)
+		if err := n.client.SubmitContract(ctx, req); err != nil {
+			slog.Warn("contracts: submit failed", "supplier", sup.Name, "err", err)
+			continue
+		}
+		coveredCategories[key] = true
+		activeCount++
+	}
+}
+
+// handlePricing sets shelf prices for products we have active contracts for.
+func (n *NaiveStrategy) handlePricing(ctx context.Context, snap game.Snapshot) {
+	if len(snap.MyStores) == 0 {
+		return
+	}
+
+	// Build a lookup from supplierId → Supplier so we know the cost price.
+	supplierById := make(map[int64]client.Supplier, len(snap.Suppliers))
+	for _, s := range snap.Suppliers {
+		supplierById[s.Id] = s
+	}
+
+	for _, store := range snap.MyStores {
+		for _, contract := range snap.Contracts {
+			if contract.Status != "ACTIVE" && contract.Status != "QUEUED" {
+				continue
+			}
+			if contract.StoreId != store.StoreId {
+				continue
+			}
+
+			sup, ok := supplierById[contract.SupplierId]
+			if !ok {
+				continue
+			}
+
+			// Have we already set a price for this slot?
+			slotKey := fmt.Sprintf("%d:%s:%s", store.StoreId, sup.ProductCategory, sup.QualityTier)
+			if n.pricedSlots[slotKey] {
+				continue
+			}
+
+			price := int64(float64(sup.PricePerUnit) * n.cfg.PriceMargin)
+			if price <= 0 {
+				slog.Warn("pricing: computed price is zero or negative, skipping (check --price-margin)", "slotKey", slotKey)
+				continue
+			}
+			req := client.PricingRequest{
+				ProductCategory: sup.ProductCategory,
+				QualityTier:     sup.QualityTier,
+				Price:           price,
+			}
+			slog.Info("pricing: setting price", "store", store.StoreName,
+				"category", sup.ProductCategory, "tier", sup.QualityTier, "price", price)
+			if err := n.client.SetPricing(ctx, store.StoreId, req); err != nil {
+				slog.Warn("pricing: set failed", "err", err)
+				continue
+			}
+			n.pricedSlots[slotKey] = true
+		}
+	}
+}
+
+// logFinalPosition prints the bot's final leaderboard position.
+func (n *NaiveStrategy) logFinalPosition(snap game.Snapshot) {
+	for i, e := range snap.Leaderboard {
+		if e.TeamName == snap.TeamName {
+			slog.Info("game finished", "position", i+1, "team", e.TeamName,
+				"score", e.Score, "balance", e.Balance, "totalRevenue", e.TotalRevenue)
+			return
+		}
+	}
+	slog.Info("game finished — could not find team in leaderboard",
+		"teamName", snap.TeamName, "leaderboard_size", len(snap.Leaderboard))
+}

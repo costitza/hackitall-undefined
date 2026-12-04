@@ -1,0 +1,151 @@
+import logging
+import time
+
+from api_client import GameAPI
+from world_state import WorldState
+
+log = logging.getLogger("AuctionStrategy")
+
+
+class AuctionStrategy:
+    """
+    Deadline-aware, NPV-based auction bidding strategy:
+      - Evaluates each store by expected customer share, shelf capacity, and
+        expected margin over playing_ticks.
+      - Reserves working capital so the bot can sign supply contracts on tick 1.
+      - Waits until the final ~3.5s of a round (when roundDurationSeconds > 4)
+        to avoid inflating prices early, then bids in small increments.
+    """
+
+    def __init__(self, api: GameAPI, world: WorldState):
+        self.api = api
+        self.world = world
+        self.last_bid_ts = 0.0
+
+    def _resolve_store_id(self, auc: dict):
+        sid = auc.get("storeId")
+        if sid:
+            return sid
+        sname = auc.get("storeName")
+        if sname:
+            for st_id, st in self.world.stores.items():
+                if st.get("name") == sname:
+                    return st_id
+        return None
+
+    def _estimate_store_npv(self, auc: dict) -> float:
+        sid = self._resolve_store_id(auc)
+        shelf_cap = float(auc.get("shelfCapacity", 200))
+        if sid and sid in self.world.stores:
+            shelf_cap = float(self.world.stores[sid].get("shelfCapacity", shelf_cap))
+
+        est_customers = 0.0
+        found_in_zones = bool(
+            sid and any(sid in z.get("storeIds", []) for z in self.world.zones.values())
+        )
+        if found_in_zones:
+            for z in self.world.zones.values():
+                store_ids = z.get("storeIds", [])
+                if sid not in store_ids or not store_ids:
+                    continue
+                pop = float(z.get("population", 0))
+                if pop <= 0:
+                    continue
+                my_in_zone = sum(
+                    1 for s_id in store_ids
+                    if self.world.stores.get(s_id, {}).get("owner") == self.world.team_name
+                )
+                comp_in_zone = sum(
+                    1 for s_id in store_ids
+                    if self.world.stores.get(s_id, {}).get("owner") not in (None, self.world.team_name)
+                )
+                # Penalize cannibalization if we already own a store in the same zone.
+                penalty = (0.45 if my_in_zone > 0 else 1.0) * (0.85 ** comp_in_zone)
+                est_customers += (pop / len(store_ids)) * penalty
+        elif auc.get("zoneNames"):
+            zone_by_name = {z.get("name"): z for z in self.world.zones.values()}
+            avg_members = max(2.5, len(self.world.stores) / max(1, len(self.world.zones)))
+            for zn in auc["zoneNames"]:
+                z = zone_by_name.get(zn)
+                if z:
+                    n_m = len(z.get("storeIds", [])) or avg_members
+                    est_customers += z["population"] / n_m
+                else:
+                    est_customers += 80.0
+        else:
+            est_customers = shelf_cap * 0.4
+
+        # Expected units sold per tick at pOpt = R/2: ~0.5 * demand_per_customer * est_customers.
+        units_per_tick = min(shelf_cap, est_customers * self.world.demand_per_customer * 0.5)
+        unit_margin = max(2.0, (self.world.reservation_price * 0.5) - self.world.lowest_supplier_price)
+        # Value over ~60% of playing ticks (discounting ramp-up and competition).
+        return units_per_tick * unit_margin * max(10, self.world.playing_ticks) * 0.6
+
+    def decide_and_act(self):
+        if not self.world.open_auctions:
+            return
+
+        owned = self.world.my_stores()
+        leading_open = sum(
+            1 for a in self.world.open_auctions.values()
+            if a.get("currentLeader") == self.world.team_name
+        )
+        max_stores = self.world.auction_settings.get("maxStoresPerTeam", 2)
+        if len(owned) + leading_open >= max_stores:
+            return
+
+        cooldown = self.world.auction_settings.get("bidCooldownMs", 500) / 1000.0
+        if time.time() - self.last_bid_ts < cooldown + 0.05:
+            return
+
+        committed = sum(
+            int(a.get("currentHighBid", 0))
+            for a in self.world.open_auctions.values()
+            if a.get("currentLeader") == self.world.team_name
+        )
+        reserve_cash = max(8000, int(self.world.balance * 0.25))
+        bid_budget = self.world.balance - committed - reserve_cash
+        if bid_budget <= 0:
+            return
+
+        slots_left = max(1, max_stores - len(owned) - leading_open)
+        now_ms = int(time.time() * 1000)
+        round_dur_s = self.world.auction_settings.get("roundDurationSeconds", 10)
+
+        # Sort by urgency (endsAtEpochMs ascending), then store NPV descending.
+        candidates = sorted(
+            self.world.open_auctions.values(),
+            key=lambda a: (int(a.get("endsAtEpochMs") or 0), -self._estimate_store_npv(a)),
+        )
+
+        for auc in candidates:
+            if auc.get("currentLeader") == self.world.team_name:
+                continue
+
+            ends_ms = int(auc.get("endsAtEpochMs") or 0)
+            if ends_ms > 0 and round_dur_s > 4:
+                ms_left = ends_ms - now_ms
+                window = min(3500, (round_dur_s * 1000) // 2)
+                if ms_left > window or ms_left < 150:
+                    continue
+
+            npv = self._estimate_store_npv(auc)
+            unowned_count = sum(1 for st in self.world.stores.values() if not st.get("owner"))
+            desperate = (len(owned) + leading_open == 0) and (unowned_count <= 4 or len(self.world.open_auctions) <= 2 and unowned_count <= 6)
+            fair_cap = int(npv * (0.95 if desperate else 0.65))
+            max_bid = min(bid_budget // slots_left, fair_cap)
+
+            high = int(auc.get("currentHighBid", 0))
+            step = max(1, min(150, int(max_bid * 0.02)))
+            if ends_ms > 0 and (ends_ms - now_ms) < 1200:
+                step = 1
+            offer = min(max_bid, high + step)
+
+            if offer > high and offer <= bid_budget:
+                log.info(
+                    f"[AUCTION] Bidding {offer} on '{auc.get('storeName')}' "
+                    f"(high={high}, cap={max_bid}, npv={npv:.0f})"
+                )
+                self.last_bid_ts = time.time()
+                self.api.bid(auc["roundId"], offer)
+                break
