@@ -1,5 +1,6 @@
 import logging
 import math
+import re
 from typing import List, Tuple
 
 from api_client import GameAPI
@@ -34,6 +35,7 @@ class BeamTradingStrategy:
         self.bandit = EXP3Bandit(arms=[-0.06, -0.02, 0.0, 0.02, 0.06], gamma=0.08)
         self.prev_net_worth: float | None = None
         self.learned_max_dur: int | None = None
+        self._duration_probed: bool = False
         self.cancelled_ids: set[int] = set()
         self.congested_until: dict[int, int] = {}
         self.supplier_bump: dict[int, int] = {}
@@ -98,6 +100,32 @@ class BeamTradingStrategy:
                         ]
                         log.info(f"[TICK {self.world.tick}] Cancelled stuck QUEUED contract {cid}")
 
+        # Probe server max contract duration once at start of PLAYING (costs $0, discovers total ticks).
+        if not self._duration_probed and owned and self.world.suppliers and self.world.tick <= 2:
+            self._duration_probed = True
+            if not getattr(self.world, "playing_ticks_explicit", False):
+                probe_sup = min(self.world.suppliers, key=lambda s: s["pricePerUnit"])
+                ok, err = self.api.create_contract(
+                    probe_sup["id"], owned[0]["id"], 1, probe_sup["pricePerUnit"], 1_000_000_000
+                )
+                if not ok and err:
+                    m = re.search(r"limit of (\d+) ticks", err)
+                    if m:
+                        max_dur = int(m.group(1))
+                        self.learned_max_dur = max_dur
+                        frac = max(0.01, float(self.world.max_contract_fraction or 0.1))
+                        est_ticks = max(self.world.playing_ticks, int(round(max_dur / frac)))
+                        self.world.playing_ticks = est_ticks
+                        log.info(f"Probed max contract duration={max_dur} -> estimated playingTicks={est_ticks}")
+
+        # Safety net: never stall mid-game if server is still PLAYING past estimated playing_ticks.
+        if (
+            not getattr(self.world, "playing_ticks_explicit", False)
+            and self.world.phase == "PLAYING"
+            and self.world.tick >= self.world.playing_ticks - 2
+        ):
+            self.world.playing_ticks = self.world.tick + 15
+
         ticks_left = max(0, self.world.playing_ticks - self.world.tick)
         server_max_dur = max(
             1,
@@ -138,7 +166,7 @@ class BeamTradingStrategy:
             )
 
             if ticks_left >= 3:
-                dur = min(server_max_dur, ticks_left)
+                dur = min(server_max_dur, ticks_left, 8)
                 if dur >= 2:
                     order_qty = self._compute_supply_order(
                         sim_state, zones, params, best_price, ticks_left, dur, cheapest_sup_price

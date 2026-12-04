@@ -19,6 +19,7 @@ class WorldState:
         self.phase = "LOBBY"
         self.tick = 0
         self.playing_ticks = 50
+        self.playing_ticks_explicit = False
         self.max_contract_fraction = 0.1
         self.demand_per_customer = 1.5
         self.elasticity_k = 3.0
@@ -97,15 +98,20 @@ class WorldState:
         for st in gs.get("stores", []):
             sid = st.get("id") or st.get("storeId")
             if sid not in self.stores:
-                try:
-                    detail = api.get_store(sid)
-                except Exception:
+                if "name" in st and "shelfCapacity" in st:
                     detail = st
+                else:
+                    try:
+                        detail = api.get_store(sid)
+                    except Exception:
+                        detail = st
                 zone_names = [
                     z.get("name") if isinstance(z, dict) else z
                     for z in (detail.get("zones") or detail.get("zoneNames") or [])
                 ]
                 zone_names = [zn for zn in zone_names if zn]
+                if not zone_names:
+                    zone_names = [z["name"] for z in self.zones.values() if sid in z.get("storeIds", [])]
                 self.stores[sid] = {
                     "id": sid,
                     "name": detail.get("name", f"Store-{sid}"),

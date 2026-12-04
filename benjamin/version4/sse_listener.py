@@ -204,6 +204,11 @@ class SSEListener:
                 rid = data["roundId"]
                 if data.get("status") == "CLOSED":
                     self.world.open_auctions.pop(rid, None)
+                    try:
+                        me = self.api.get_me()
+                        self.world.balance = int(me.get("balance", self.world.balance))
+                    except Exception:
+                        pass
                     self.world.update_from_game_state(self.api.get_game_state(), self.api)
                     for st in self.world.my_stores():
                         if st["price"] <= 0:

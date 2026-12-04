@@ -21,6 +21,37 @@ class AuctionStrategy:
         self.api = api
         self.world = world
         self.last_bid_ts = 0.0
+        self._start_cash = 0
+        self._seen_rounds: dict[int, tuple[float, int]] = {}  # roundId -> (npv, high)
+        self._market_ratios: list[float] = []
+
+    def _update_market_ratios(self):
+        open_ids = set(self.world.open_auctions.keys())
+        for rid, (npv, high) in list(self._seen_rounds.items()):
+            if rid not in open_ids:
+                if high > 0 and npv > 0:
+                    self._market_ratios.append(min(0.60, max(0.02, high / npv)))
+                    if len(self._market_ratios) > 12:
+                        self._market_ratios.pop(0)
+                self._seen_rounds.pop(rid, None)
+        for rid, auc in self.world.open_auctions.items():
+            npv = self._estimate_store_npv(auc)
+            high = int(auc.get("currentHighBid", 0))
+            self._seen_rounds[rid] = (npv, high)
+
+    def _est_market_ratio(self) -> float:
+        if not self._market_ratios:
+            return 0.14
+        w_sum = 0.0
+        v_sum = 0.0
+        w = 1.0
+        for r in reversed(self._market_ratios):
+            w_sum += w
+            v_sum += w * r
+            w *= 0.6
+        # Blend learned ratio with prior 0.14 so early noisy rounds don't skew wildly.
+        prior_w = 1.5
+        return (v_sum + prior_w * 0.14) / (w_sum + prior_w)
 
     def _resolve_store_id(self, auc: dict):
         sid = auc.get("storeId")
@@ -83,7 +114,12 @@ class AuctionStrategy:
 
     def decide_and_act(self):
         if not self.world.open_auctions:
+            self._update_market_ratios()
             return
+
+        self._update_market_ratios()
+        if self.world.balance > self._start_cash:
+            self._start_cash = self.world.balance
 
         owned = self.world.my_stores()
         leading_open = sum(
@@ -103,7 +139,7 @@ class AuctionStrategy:
             for a in self.world.open_auctions.values()
             if a.get("currentLeader") == self.world.team_name
         )
-        reserve_cash = max(8000, int(self.world.balance * 0.25))
+        reserve_cash = max(22000, int(self.world.balance * 0.28))
         bid_budget = self.world.balance - committed - reserve_cash
         if bid_budget <= 0:
             return
@@ -155,28 +191,28 @@ class AuctionStrategy:
                     reverse=True,
                 )
                 if rem_npvs:
-                    frac = 0.32 if unowned_count > max(8, slots_left * 5) else 0.45
+                    frac = 0.35 if unowned_count > max(8, slots_left * 5) else 0.50
                     k_idx = min(len(rem_npvs) - 1, max(slots_left, int(len(rem_npvs) * frac)) - 1)
                     if npv < rem_npvs[k_idx] - 1e-6:
                         continue
-                if npv < 110_000:
-                    continue
             if (len(owned) + leading_open >= 1) and unowned_count > max(4, slots_left * 3):
-                if npv < 120_000 and shelf_cap < 350:
+                if shelf_cap < 300 and unowned_count > 10:
                     continue
 
             desperate = (len(owned) + leading_open == 0) and (
                 unowned_count <= 4 or (len(self.world.open_auctions) <= 2 and unowned_count <= 6)
             )
-            fair_cap = int(npv * (0.95 if desperate else 0.50))
-            max_bid = min(bid_budget // slots_left, fair_cap)
+            fair_cap = int(npv * (0.95 if desperate else 0.55))
+            spend_cap = int(self._start_cash * (0.68 if desperate else 0.45)) if self._start_cash > 0 else bid_budget
+            max_bid = min(bid_budget // slots_left, fair_cap, spend_cap)
 
             high = int(auc.get("currentHighBid", 0))
             ms_rem = (ends_ms - now_ms) if ends_ms > 0 else 9999
             if ms_rem < 750:
-                # Final snipe before round closes: jump to competitive value instead of tiny +500 steps.
+                # Final snipe: bid learned market clearing level (+30% margin).
                 step = max(250, int(max_bid * 0.04))
-                offer = min(max_bid, max(high + step, int(max_bid * 0.58)))
+                est_market = int(npv * self._est_market_ratio() * 1.30)
+                offer = min(max_bid, max(high + step, est_market))
             elif high == 0:
                 offer = max(1, min(max_bid, max(500, int(max_bid * 0.05))))
             else:

@@ -66,7 +66,7 @@ PID2=$!
   2>&1 | sed -u 's/^/[dragon]  /' &
 PID3=$!
 
-"$PYTHON" -u "$ROOT_DIR/Cockson/v2/pybot/bot.py" --server "$SERVER" --api-key="$COCKSON_KEY" \
+"$PYTHON" -u "$ROOT_DIR/Cockson/v3/cockson_v1/bot.py" --server "$SERVER" --api-key="$COCKSON_KEY" \
   2>&1 | sed -u 's/^/[cockson] /' &
 PID4=$!
 
