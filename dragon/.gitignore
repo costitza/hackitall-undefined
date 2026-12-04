@@ -1,0 +1,6 @@
+# generate la rulare — nu intră în git
+__pycache__/
+*.pyc
+*.log
+trainer/logs/
+trainer/arena_keys.json

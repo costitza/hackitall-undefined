@@ -1,0 +1,127 @@
+"""Bot 1 — „Dinamicul”: prețul fiecărui magazin, recalculat la fiecare tick.
+
+Corecturi față de ideea inițială:
+- Scut 0 stoc: prețul trebuie să fie >= R (cel mai mic întreg peste R), nu R − 1; altfel 1–3 clienți
+  tot „vor” și primim −0.04 la rating.
+- Licitație: prețul inițial e tot scutul (stocul e 0 la primul tick, cererea se calculează oricum).
+- Obiectivul e PROFITUL, nu venitul: o unitate nevândută rămâne pe raft și valorează costul de
+  înlocuire (în timpul jocului) sau prețul minim al furnizorilor (la final). De aici rezultă natural:
+  market-clearing când stocul e mic, prețul optim (R + c)/2 când stocul e suficient,
+  lichidare corectă la final (nu minCost + 1 orbește).
+- Ratingul: valoarea lui în bani = clienți în plus × profit pe client × tick-uri rămase. Nu există o
+  „fază de rating” fixă: când mai e mult joc, ratingul valorează mult și botul vinde puțin sub medie;
+  spre final valoarea lui scade la 0 automat.
+"""
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass
+
+import model as M
+from strategies.common import Ctx, ZoneView
+
+log = logging.getLogger("pricing")
+
+BIG_STOCK = 10 ** 7
+
+
+@dataclass
+class PriceDecision:
+    price: int
+    stock: int
+    exp_sold: int
+    leftover: int
+    p_ss: int        # prețul de echilibru cu stoc suficient
+    q_ss: int        # vânzări estimate pe tick la p_ss (ținta aprovizionării)
+    reason: str
+
+
+class Pricer:
+    def __init__(self, ctx: Ctx, mpc=None):
+        self.ctx = ctx
+        self.mpc = mpc
+
+    # -------------------------------------------------------------- evaluare
+    def evaluate(self, p: int, stock: int, views: list[ZoneView], v_unit: float, lam: float,
+                 my_rating: float) -> tuple[float, int, float]:
+        """(valoare, unități vândute, Δrating) pentru prețul p la următoarele cumpărături."""
+        ctx = self.ctx
+        gp = ctx.gp
+        frac = ctx.fraction(p)
+        shop = M.shop_store(p, stock, [v.pool for v in views], frac)
+        sold = shop.total_sold
+        fd = M.fulfillment_delta(shop.demanded, sold, gp)
+        pd = M.price_delta(p, shop.sold, [v.rival_units for v in views], [v.rival_value for v in views], gp)
+        d = M.clamp_rating(my_rating + fd + pd, gp) - my_rating
+        value = p * sold + v_unit * (stock - sold) + lam * d
+        return value, sold, d
+
+    def grid(self, stock: int, views: list[ZoneView], v_unit: float, lam: float, my_rating: float,
+             lo: int = 1) -> tuple[int, int]:
+        """Cel mai bun preț întreg din [lo, scut]. La egalitate alegem prețul mai mare."""
+        hi = self.ctx.shield
+        best_p, best_v, best_sold = hi, float("-inf"), 0
+        for p in range(max(1, lo), hi + 1):
+            v, sold, _ = self.evaluate(p, stock, views, v_unit, lam, my_rating)
+            if v >= best_v - 1e-9:
+                best_p, best_v, best_sold = p, v, sold
+        return best_p, best_sold
+
+    def clearing_prices(self, stock: int, views: list[ZoneView]) -> list[int]:
+        """Prețul cel mai mare la care cererea dorită încă absoarbe tot stocul (și vecinul lui)."""
+        if stock <= 0:
+            return []
+        pools = [v.pool for v in views]
+        best = None
+        for p in range(1, self.ctx.shield + 1):
+            frac = self.ctx.fraction(p)
+            if sum(M.willing(x, frac) for x in pools) >= stock:
+                best = p
+        return [best, best + 1] if best else []
+
+    # -------------------------------------------------------------- decizie
+    def unit_value(self, ticks_after: int) -> float:
+        """Cât valorează o unitate rămasă pe raft după cumpărăturile următoare."""
+        ctx = self.ctx
+        floor = float(ctx.s.min_listed())
+        if ticks_after <= 0:
+            return floor                                   # la final: evaluată la cel mai mic preț listat
+        if ctx.s.tick + 1 <= ctx.T - 2:
+            return max(floor, ctx.replacement_cost())       # încă putem comanda: valorează cât înlocuirea
+        # nu mai putem comanda, dar o mai putem vinde în tick-urile rămase
+        return floor + 0.5 * (max(floor, ctx.replacement_cost(ctx.T - 3)) - floor)
+
+    def decide(self, sid: int) -> PriceDecision | None:
+        ctx, s = self.ctx, self.ctx.s
+        if ctx.R <= 0 or sid not in s.market:
+            return None
+        st = s.stores.get(sid) or {}
+        my_rating = float(st.get("rating") or 3.0)
+        views = ctx.zone_views(sid)
+        stock = ctx.stock_next(sid)
+        N, T = s.tick, ctx.T
+        ticks_after = T - (N + 1)
+        lam = ctx.rating_value(views, ticks_after)
+        v_unit = self.unit_value(ticks_after)
+
+        # preț de echilibru (stoc suficient) — folosit de aprovizionare
+        c_repl = ctx.replacement_cost()
+        p_ss, q_ss = self.grid(BIG_STOCK, views, c_repl, lam, my_rating)
+
+        if not views:
+            return PriceDecision(ctx.shield, stock, 0, stock, p_ss, 0, "fără zone cunoscute")
+        if stock <= 0:
+            return PriceDecision(ctx.shield, 0, 0, 0, p_ss, q_ss, "scut: raft gol")
+
+        p, sold = self.grid(stock, views, v_unit, lam, my_rating)
+        reason = "grid"
+        if self.mpc is not None and ctx.p.mpc_enabled:
+            cand = [p + o for o in ctx.p.mpc_offsets] + [p] + self.clearing_prices(stock, views)
+            p_mpc = self.mpc.best_first_price(sid, views, stock, my_rating, cand, q_ss)
+            if p_mpc is not None and p_mpc != p:
+                p = p_mpc
+                _, sold, _ = self.evaluate(p, stock, views, v_unit, lam, my_rating)
+                reason = "mpc"
+        if ticks_after <= 0:
+            reason += "+final"
+        return PriceDecision(p, stock, sold, stock - sold, p_ss, q_ss, reason)
