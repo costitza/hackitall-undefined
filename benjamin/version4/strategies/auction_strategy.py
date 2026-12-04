@@ -145,12 +145,12 @@ class AuctionStrategy:
             desperate = (len(owned) + leading_open == 0) and (
                 unowned_count <= 4 or (len(self.world.open_auctions) <= 2 and unowned_count <= 6)
             )
-            fair_cap = int(npv * (0.95 if desperate else 0.60))
+            fair_cap = int(npv * (0.95 if desperate else 0.50))
             max_bid = min(bid_budget // slots_left, fair_cap)
 
             high = int(auc.get("currentHighBid", 0))
             if high == 0:
-                offer = max(1, min(max_bid, max(1500, int(max_bid * 0.12))))
+                offer = max(1, min(max_bid, max(500, int(max_bid * 0.05))))
             else:
                 step = max(150, min(500, int(max_bid * 0.03)))
                 if ends_ms > 0 and (ends_ms - now_ms) < 700:

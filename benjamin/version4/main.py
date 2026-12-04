@@ -19,9 +19,12 @@ def main():
     parser.add_argument("--api-key", required=True, help="Team API Key")
     parser.add_argument("--horizon", type=int, default=5, help="Beam search lookahead ticks")
     parser.add_argument("--beam-width", type=int, default=6, help="Beam width per tick")
+    parser.add_argument("--name", default="v4", help="Display name set in LOBBY (empty to skip)")
     args = parser.parse_args()
 
     api = GameAPI(args.server, args.api_key)
+    if args.name:
+        api.set_display_name(args.name)
     world = WorldState()
     auction_strat = AuctionStrategy(api, world)
     trading_strat = BeamTradingStrategy(api, world, horizon=args.horizon, beam_width=args.beam_width)

@@ -80,6 +80,12 @@ class BeamTradingStrategy:
                 if end_tick <= self.world.tick + 1 or (self.world.tick - submitted_tick) >= 1:
                     if self.api.cancel_contract(cid):
                         self.cancelled_ids.add(cid)
+                        rem_ticks = max(0, end_tick - max(self.world.tick, submitted_tick))
+                        c_qty = int(c.get("quantityPerTick") or c.get("qtyPerTick") or 0)
+                        c_price = int(c.get("offeredPrice") or c.get("pricePerUnit") or 0)
+                        if c_qty > 0 and c_price > 0 and rem_ticks > 0:
+                            refund_pct = max(0.0, 1.0 - self.world.cancel_penalty_percent / 100.0)
+                            self.world.balance += int(round(c_qty * c_price * rem_ticks * refund_pct))
                         sup_id = c.get("supplierId")
                         if sup_id is not None:
                             sid_int = int(sup_id)
@@ -348,8 +354,9 @@ class BeamTradingStrategy:
         if p_plan >= params.reservation_price:
             p_plan = int(round((params.reservation_price + est_unit_cost) * 0.5))
         base_willing = round(max_dem * max(0.0, 1.0 - (p_plan / params.reservation_price)))
-        # Keep a 20% buffer above base demand to prevent stockouts between contracts.
-        target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * 1.20))))
+        # Keep a 20% buffer above base demand (35% when recovering from low/zero stock).
+        buf = 1.35 if state.inventory < base_willing * 0.25 else 1.20
+        target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * buf))))
 
         next_deliv = sum(
             c.qty_per_tick for c in state.contracts if c.status == "ACTIVE" and c.end_tick >= state.tick + 1
@@ -431,25 +438,30 @@ class BeamTradingStrategy:
 
     def _order_supply(self, store_id: int, qty: int, duration: int):
         remaining_qty = qty
-        for sup in sorted(self.world.suppliers, key=lambda s: s["pricePerUnit"]):
-            if remaining_qty <= 0:
-                break
+        candidates = []
+        for sup in self.world.suppliers:
             if self.congested_until.get(sup["id"], 0) > self.world.tick:
                 continue
             free_cap = sup["capacityPerTick"] - sup.get("usedCapacity", 0)
             if free_cap <= 0:
                 continue
-
-            order_qty = min(remaining_qty, free_cap)
             cap_ratio = free_cap / max(1, sup["capacityPerTick"])
-            # Offer +2 at tick <= 1 on cheapest supplier to beat +1 crowd, +1 otherwise.
             bump = 0
             if sup["pricePerUnit"] <= self.world.lowest_supplier_price:
-                bump = 2 if self.world.tick <= 1 else 1
+                bump = 2 if (self.world.tick <= 1 or cap_ratio < 0.6) else 1
             elif cap_ratio < 0.4:
+                bump = 2
+            elif cap_ratio < 0.65:
                 bump = 1
             bump = min(3, max(bump, self.supplier_bump.get(sup["id"], 0)))
             offer_price = sup["pricePerUnit"] + bump
+            candidates.append((offer_price, -free_cap, sup, free_cap))
+
+        candidates.sort(key=lambda item: (item[0], item[1]))
+        for offer_price, _, sup, free_cap in candidates:
+            if remaining_qty <= 0:
+                break
+            order_qty = min(remaining_qty, free_cap)
             dur = duration
             cost = order_qty * offer_price * dur
 

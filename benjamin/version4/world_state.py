@@ -13,6 +13,7 @@ def extract_inventory_qty(inv_field) -> int:
 class WorldState:
     def __init__(self):
         self.team_name = ""
+        self.team_display_names = {}  # teamName -> displayName
         self.balance = 0
         self.net_worth = 0
         self.phase = "LOBBY"
@@ -80,6 +81,8 @@ class WorldState:
 
         self.reservation_price = self.elasticity_k * self.wholesale_avg
         self.auction_settings = gs.get("auctionSettings") or self.auction_settings
+        if isinstance(gs.get("teamDisplayNames"), dict):
+            self.team_display_names.update(gs["teamDisplayNames"])
 
         for z in gs.get("zones", []):
             z_id = z.get("id") or z.get("zoneId")

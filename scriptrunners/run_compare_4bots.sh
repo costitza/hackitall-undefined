@@ -40,6 +40,20 @@ trap cleanup EXIT INT TERM
 
 echo "Starting comparison: [v4], [v3], [dragon], [cockson] against $SERVER..."
 
+set_display_name() {
+  local key="$1"
+  local name="$2"
+  curl -sf -X PUT "$SERVER/teams/me" \
+    -H "X-Api-Key: $key" \
+    -H "Content-Type: application/json" \
+    -d "{\"displayName\":\"$name\"}" >/dev/null 2>&1 || true
+}
+
+set_display_name "$V4_KEY" "v4"
+set_display_name "$V3_KEY" "v3"
+set_display_name "$DRAGON_KEY" "dragon"
+set_display_name "$COCKSON_KEY" "cockson"
+
 "$PYTHON" -u "$ROOT_DIR/benjamin/version4/main.py" --server "$SERVER" --api-key "$V4_KEY" \
   2>&1 | sed -u 's/^/[v4]      /' &
 PID1=$!

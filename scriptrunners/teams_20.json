@@ -1,0 +1,102 @@
+[
+  {
+    "id": 1,
+    "name": "Team Alpha",
+    "apiKey": "1kT7KaW2oYR0Xs1OLzb__No3pJxbCRTwE8XlT-xfuNo"
+  },
+  {
+    "id": 2,
+    "name": "Team Beta",
+    "apiKey": "V9B8dU1OUp2ryrJO3HJQnmXih1f3mD1md-kGZaioC9I"
+  },
+  {
+    "id": 3,
+    "name": "Team Gamma",
+    "apiKey": "RiciaTrLnKFHNc8SmFKDxSfTBExVn3YyVSgd3iTSI1Q"
+  },
+  {
+    "id": 4,
+    "name": "Team Delta",
+    "apiKey": "J3to_YvldtFN0TyMQ09R6Glg9Oi_BG5yuE-YdcLEJTo"
+  },
+  {
+    "id": 5,
+    "name": "Team Epsilon",
+    "apiKey": "Tjx56wLYuMBcnXST4tVXEWez5bmk1yC1uwdvC8VgOQE"
+  },
+  {
+    "id": 7,
+    "name": "Team Zeta",
+    "apiKey": "-_oFYhld-uKrDoMMDHoyeXB3ZHkUQkn6KY7Jcypj9fo"
+  },
+  {
+    "id": 8,
+    "name": "Team Eta",
+    "apiKey": "QN-JIDVVc103FK4fkatBaEVeN05ZOutoPjGd-LbzF0Y"
+  },
+  {
+    "id": 9,
+    "name": "Team Theta",
+    "apiKey": "2YsowCBa31Hegp7KVRmvJiYQRHAhnso_R3uHq5uVV4Q"
+  },
+  {
+    "id": 10,
+    "name": "Player-01",
+    "apiKey": "bFFHUV1QJf35-SElGPioPluijSoa9k-WizhuySb1Zdc"
+  },
+  {
+    "id": 11,
+    "name": "Player-02",
+    "apiKey": "vpUw__0c1DcFGXKvnkmFbMIj4nKYi5sW6VZOeUWwjEQ"
+  },
+  {
+    "id": 12,
+    "name": "Player-03",
+    "apiKey": "JBys-_I9_jUyI6Ae_Uges7ITJEwfrw7Esmpo4W61Yh0"
+  },
+  {
+    "id": 13,
+    "name": "Player-04",
+    "apiKey": "0CzX-cfo1j-OOpQ8H-d4BN8MnGxCfK61LH5wxWQX_1s"
+  },
+  {
+    "id": 14,
+    "name": "Player-05",
+    "apiKey": "kPNkozae8MG2HyxgAWM84dA2scQoh_1vke3jwP4qAuA"
+  },
+  {
+    "id": 15,
+    "name": "Player-06",
+    "apiKey": "2IZl-zvBDImfjzL1qWOXrjxNvYmZhto58Q4EUYNVXvk"
+  },
+  {
+    "id": 16,
+    "name": "Player-07",
+    "apiKey": "CZFqkwJ7rgCLp1Lz1SGphLQeusOhLaaCiiSvEkYTFqQ"
+  },
+  {
+    "id": 17,
+    "name": "Player-08",
+    "apiKey": "_EDmChtT7m_OtbrFR0QkexUDGgopCkIjQuydtBTIRHI"
+  },
+  {
+    "id": 18,
+    "name": "Player-09",
+    "apiKey": "KH0kwrcyhp6ZpaYcHkpTpsnvneWWIFbzy6CbwBHtrj8"
+  },
+  {
+    "id": 19,
+    "name": "Player-10",
+    "apiKey": "HiwoHK5UO1OEYvqAsqYDizUsMnhavUopkPxDgqk63Bg"
+  },
+  {
+    "id": 20,
+    "name": "Player-11",
+    "apiKey": "vy-jOuB9tXYeiENwo0ACpa-a_T8zn5iMc7XEkzaFp9c"
+  },
+  {
+    "id": 21,
+    "name": "Player-12",
+    "apiKey": "LlZ9lWRBUlUNd6Bw1h3n7x9_W539g69mMOZ-GEEJHEs"
+  }
+]
