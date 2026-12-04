@@ -18,16 +18,20 @@ echo "Logging to: $LOG_FILE (symlink: $LOG_DIR/latest.log)"
 SEED=""
 TICKS=500
 TICK_MS=500
+AUCTION_SEC=5
 FILL_20=1
+AUTO_EXIT=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --seed) SEED="$2"; shift 2 ;;
     --ticks) TICKS="$2"; shift 2 ;;
     --tick-ms) TICK_MS="$2"; shift 2 ;;
+    --auction-sec) AUCTION_SEC="$2"; shift 2 ;;
     --no-fill) FILL_20=0; shift ;;
+    --auto-exit) AUTO_EXIT=1; shift ;;
     -h|--help)
-      echo "Usage: bash scriptrunners/run_20p_test.sh [--seed N] [--ticks 500] [--tick-ms 500] [--no-fill]"
+      echo "Usage: bash scriptrunners/run_20p_test.sh [--seed N] [--ticks 500] [--tick-ms 500] [--auction-sec 5] [--no-fill] [--auto-exit]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -47,7 +51,20 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-SETUP_ARGS=(setup-game --server "$SERVER" --admin-secret "$ADMIN_SECRET" --keys-out "$KEYS_FILE" --ticks "$TICKS" --tick-ms "$TICK_MS")
+TEAM_LIST=(
+  "v6-main" "v6-2" "v6-3"
+  "v5-main" "v5-2"
+  "v4-main" "v4-2"
+  "v3-1"
+  "cockson-v5" "cockson-v5-2" "cockson-v5-3"
+  "cockson-v4" "cockson-v4-2"
+  "cockson-v3" "cockson-v3-2"
+  "cockson-v2"
+  "dragon-main" "dragon-2" "dragon-3" "dragon-4"
+)
+TEAM_NAMES_CSV="$(IFS=,; echo "${TEAM_LIST[*]}")"
+
+SETUP_ARGS=(setup-game --server "$SERVER" --admin-secret "$ADMIN_SECRET" --keys-out "$KEYS_FILE" --ticks "$TICKS" --tick-ms "$TICK_MS" --auction-sec "$AUCTION_SEC" --team-names "$TEAM_NAMES_CSV")
 if [[ -n "$SEED" ]]; then
   SETUP_ARGS+=(--seed "$SEED")
 fi
@@ -74,80 +91,69 @@ set_display_name() {
   fi
 }
 
-echo "2/3 Assigning exact bot names & connecting bots..."
-# Pass 1: free any previously claimed names
+echo "2/3 Assigning explicit bot names & connecting bots..."
 for i in $(seq 0 19); do
-  set_display_name "${KEYS[$i]}" "tmp-$$-$i"
+  set_display_name "${KEYS[$i]}" "${TEAM_LIST[$i]}"
 done
 
-# Pass 2: assign exact display names for main 4 bots
-set_display_name "${KEYS[0]}" "v6"
-set_display_name "${KEYS[1]}" "v5"
-set_display_name "${KEYS[2]}" "dragon"
-set_display_name "${KEYS[3]}" "cockson"
-
-# Use --api-key=... so keys starting with '-' are never parsed as flags by argparse
-"$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "v6" \
-  2>&1 | sed -u 's/^/[v6]      /' &
+# 4 main logged bots: v6-main (0), v5-main (3), cockson-v5 (8), dragon-main (16)
+"$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" \
+  2>&1 | sed -u 's/^/[v6-main]    /' &
 PIDS+=($!)
 
-"$PYTHON" -u "$ROOT_DIR/benjamin/version5/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "v5" \
-  2>&1 | sed -u 's/^/[v5]      /' &
+"$PYTHON" -u "$ROOT_DIR/benjamin/version5/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" \
+  2>&1 | sed -u 's/^/[v5-main]    /' &
 PIDS+=($!)
 
-"$PYTHON" -u "$ROOT_DIR/dragon/bot.py" --server "$SERVER" --api-key="${KEYS[2]}" \
-  2>&1 | sed -u 's/^/[dragon]  /' &
+"$PYTHON" -u "$ROOT_DIR/Cockson/v5/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[8]}" \
+  2>&1 | sed -u 's/^/[cockson-v5] /' &
 PIDS+=($!)
 
-"$PYTHON" -u "$ROOT_DIR/Cockson/v4/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[3]}" \
-  2>&1 | sed -u 's/^/[cockson] /' &
+"$PYTHON" -u "$ROOT_DIR/dragon/bot.py" --server "$SERVER" --api-key="${KEYS[16]}" \
+  2>&1 | sed -u 's/^/[dragon-main]/' &
 PIDS+=($!)
 
 if [[ "$FILL_20" -eq 1 ]]; then
-  # 2x v6 (4..5), 2x v5 (6..7), 4x v4 (8..11), 2x cockson v3 (12..13), 3x dragon (14..16), 3x cockson v4 (17..19)
-  for i in $(seq 4 5); do
-    bname=$(printf "v6-c%02d" "$((i - 3))")
-    set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[$i]}" --name "$bname" \
+  for i in 1 2; do
+    "$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[$i]}" --name "${TEAM_LIST[$i]}" \
       >/dev/null 2>&1 &
     PIDS+=($!)
   done
-  for i in $(seq 6 7); do
-    bname=$(printf "v5-c%02d" "$((i - 5))")
-    set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/benjamin/version5/main.py" --server "$SERVER" --api-key="${KEYS[$i]}" --name "$bname" \
+  "$PYTHON" -u "$ROOT_DIR/benjamin/version5/main.py" --server "$SERVER" --api-key="${KEYS[4]}" --name "${TEAM_LIST[4]}" \
+    >/dev/null 2>&1 &
+  PIDS+=($!)
+  for i in 5 6; do
+    "$PYTHON" -u "$ROOT_DIR/benjamin/version4/main.py" --server "$SERVER" --api-key="${KEYS[$i]}" --name "${TEAM_LIST[$i]}" \
       >/dev/null 2>&1 &
     PIDS+=($!)
   done
-  for i in $(seq 8 11); do
-    bname=$(printf "v4-c%02d" "$((i - 7))")
-    set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/benjamin/version4/main.py" --server "$SERVER" --api-key="${KEYS[$i]}" --name "$bname" \
+  "$PYTHON" -u "$ROOT_DIR/benjamin/version3/main.py" --server "$SERVER" --api-key="${KEYS[7]}" \
+    >/dev/null 2>&1 &
+  PIDS+=($!)
+  for i in 9 10; do
+    "$PYTHON" -u "$ROOT_DIR/Cockson/v5/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
       >/dev/null 2>&1 &
     PIDS+=($!)
   done
-  for i in $(seq 12 13); do
-    bname=$(printf "cck3-c%02d" "$((i - 11))")
-    set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/Cockson/v3/cockson_v1/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
-      >/dev/null 2>&1 &
-    PIDS+=($!)
-  done
-  for i in $(seq 14 16); do
-    bname=$(printf "drg-c%02d" "$((i - 13))")
-    set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/dragon/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
-      >/dev/null 2>&1 &
-    PIDS+=($!)
-  done
-  for i in $(seq 17 19); do
-    bname=$(printf "cck-c%02d" "$((i - 16))")
-    set_display_name "${KEYS[$i]}" "$bname"
+  for i in 11 12; do
     "$PYTHON" -u "$ROOT_DIR/Cockson/v4/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
       >/dev/null 2>&1 &
     PIDS+=($!)
   done
-  echo "    Connected 4 main bots + 16 named clones (3x v6, 3x v5, 4x v4, 2x cockson v3, 4x dragon, 4x cockson v4)."
+  for i in 13 14; do
+    "$PYTHON" -u "$ROOT_DIR/Cockson/v3/cockson_v1/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
+      >/dev/null 2>&1 &
+    PIDS+=($!)
+  done
+  "$PYTHON" -u "$ROOT_DIR/Cockson/v2/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[15]}" \
+    >/dev/null 2>&1 &
+  PIDS+=($!)
+  for i in 17 18 19; do
+    "$PYTHON" -u "$ROOT_DIR/dragon/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
+      >/dev/null 2>&1 &
+    PIDS+=($!)
+  done
+  echo "    Connected 20 diversified bots: 3x v6, 2x v5, 2x v4, 1x v3, 3x cockson-v5, 2x cockson-v4, 2x cockson-v3, 1x cockson-v2, 4x dragon."
 else
   echo "    Connected 4 main bots (--no-fill)."
 fi
@@ -158,4 +164,12 @@ curl -sf -X POST "$SERVER/admin/game/$GAME_ID/start-auction" \
   -H "X-Admin-Secret: $ADMIN_SECRET" >/dev/null
 
 echo "Game running! Log: $LOG_FILE | Press Ctrl+C to stop all bots."
-wait
+if [[ "$AUTO_EXIT" -eq 1 ]]; then
+  while ! grep -q "Game finished!" "$LOG_FILE" 2>/dev/null; do
+    sleep 2
+  done
+  sleep 2
+  echo "Game finished detected in $LOG_FILE; exiting."
+else
+  wait
+fi

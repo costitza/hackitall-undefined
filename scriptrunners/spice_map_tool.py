@@ -302,13 +302,29 @@ def generate_map_data(
         if i + cols < zone_count:
             boundary_roads.append([list(zone_centers[i]), list(zone_centers[i + cols])])
 
-    min_lng = min(p[0] for p in silhouette) - 0.025
-    max_lng = max(p[0] for p in silhouette) + 0.025
-    min_lat = min(p[1] for p in silhouette) - 0.025
-    max_lat = max(p[1] for p in silhouette) + 0.025
+    # Add decorative orbital basin scenery + imperial-atlas overrides matching map-renderer/scenery.mjs
+    outer_ring = [
+        [round(mid_lng + (rx + 0.032) * math.cos(2 * math.pi * k / 28), 5),
+         round(mid_lat + (ry + 0.032) * math.sin(2 * math.pi * k / 28), 5)]
+        for k in range(28)
+    ]
+    scenery = [
+        {"kind": "polygon", "points": outer_ring, "stroke": "#d1a364", "strokeWidth": 1.4, "opacity": 0.45},
+    ]
+    scenery_overrides = {
+        "imperial-atlas": {
+            "#d1a364": {"stroke": "#74522b", "strokeWidthMultiplier": 1.35, "opacityMultiplier": 1.2}
+        }
+    }
+    region_ring = silhouette + [silhouette[0]]
+
+    min_lng = min(p[0] for p in outer_ring) - 0.025
+    max_lng = max(p[0] for p in outer_ring) + 0.025
+    min_lat = min(p[1] for p in outer_ring) - 0.025
+    max_lat = max(p[1] for p in outer_ring) + 0.025
     outline_geo = {
-        "name": name,
-        "description": description,
+        "name": f"desert-planet — {name}",
+        "description": f"Spice Basin orbital survey: {description}",
         "bbox": {
             "minLng": round(min_lng, 5),
             "minLat": round(min_lat, 5),
@@ -317,6 +333,9 @@ def generate_map_data(
         },
         "boundary": boundary_roads,
         "silhouette": silhouette,
+        "region": {"type": "Polygon", "coordinates": [region_ring]},
+        "scenery": scenery,
+        "sceneryThemeOverrides": scenery_overrides,
     }
 
     return {
@@ -371,8 +390,36 @@ def _api_request(
         raise RuntimeError(f"HTTP {e.code} {method} {url}: {body}") from e
 
 
-def ensure_teams(server: str, admin_secret: str, count: int) -> list[dict]:
+def ensure_teams(server: str, admin_secret: str, count: int, team_names: list[str] | None = None) -> list[dict]:
     existing = _api_request(f"{server}/admin/teams", admin_secret=admin_secret)
+    if team_names:
+        wanted = team_names[:count]
+        by_name = {t["name"]: t for t in existing}
+        missing = [n for n in wanted if n not in by_name]
+        created: dict[str, dict] = {}
+        for i in range(0, len(missing), 30):
+            batch = _api_request(
+                f"{server}/admin/teams/named-bulk",
+                method="POST",
+                admin_secret=admin_secret,
+                json_body={"names": missing[i : i + 30]},
+            )
+            for t in batch:
+                created[t["name"]] = t
+        creds: list[dict] = []
+        for n in wanted:
+            if n in created:
+                creds.append(created[n])
+            else:
+                t = by_name[n]
+                reset = _api_request(
+                    f"{server}/admin/teams/{t['id']}/reset-key",
+                    method="POST",
+                    admin_secret=admin_secret,
+                )
+                creds.append(reset)
+        return creds
+
     playable = [t for t in existing if t.get("name") != "Spectator"]
 
     creds: list[dict] = []
@@ -470,7 +517,8 @@ def cmd_setup_game(args: argparse.Namespace) -> None:
     map_name = upload_res["name"]
     print(f"Uploaded map '{map_name}' (mapId={map_id})")
 
-    teams = ensure_teams(server, args.admin_secret, args.players)
+    team_names = [n.strip() for n in args.team_names.split(",") if n.strip()] if args.team_names else None
+    teams = ensure_teams(server, args.admin_secret, args.players, team_names=team_names)
     keys_path = Path(args.keys_out)
     keys_path.parent.mkdir(parents=True, exist_ok=True)
     keys_path.write_text(json.dumps(teams, indent=2) + "\n", encoding="utf-8")
@@ -519,6 +567,60 @@ def _add_map_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--supplier-mult", type=float, default=1.13, help="Total supplier capacity / total demand (default: 1.13)")
 
 
+def cmd_preview(args: argparse.Namespace) -> None:
+    import http.server
+    import functools
+
+    if args.map_zip:
+        with zipfile.ZipFile(args.map_zip) as zf:
+            outline = json.loads(zf.read("outline.json").decode("utf-8"))
+            zones = json.loads(zf.read("zones-geo.json").decode("utf-8"))
+            stores = json.loads(zf.read("stores-geo.json").decode("utf-8"))
+    else:
+        seed = args.seed if args.seed is not None else 42
+        name = args.name or f"map-{args.players}p-{args.players * args.stores_per_player}s-{seed}"
+        files = generate_map_data(
+            seed=seed,
+            name=name,
+            description=f"Generated map ({args.players} players, {args.players * args.stores_per_player} stores, seed {seed})",
+            players=args.players,
+            stores_per_player=args.stores_per_player,
+            zone_count=args.zones,
+            supplier_count=args.suppliers,
+            pop_per_player=args.pop_per_player,
+            demand_per_customer=args.demand_per_customer,
+            supplier_mult=args.supplier_mult,
+        )
+        outline = json.loads(files["outline.json"])
+        zones = json.loads(files["zones-geo.json"])
+        stores = json.loads(files["stores-geo.json"])
+
+    payload = json.dumps({"outline": outline, "zones": zones, "stores": stores}).encode("utf-8")
+    repo_root = str(Path(__file__).resolve().parent.parent)
+
+    class Handler(http.server.SimpleHTTPRequestHandler):
+        def do_GET(self):
+            if self.path.split("?")[0] == "/preview-data.json":
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+                return
+            super().do_GET()
+
+    handler = functools.partial(Handler, directory=repo_root)
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", args.port), handler)
+    print(f"Map preview running at: http://127.0.0.1:{args.port}/map-renderer/preview.html")
+    print("Press Ctrl+C to stop.")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="SpiceRush map generator and 20-player game setup tool")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -534,12 +636,19 @@ def main() -> None:
     p_setup.add_argument("--server", default="http://localhost:8080", help="Server URL")
     p_setup.add_argument("--admin-secret", default=os.environ.get("ADMIN_SECRET", "changeme-local"), help="Admin secret")
     p_setup.add_argument("--keys-out", default="scriptrunners/teams_20.json", help="Where to save team API keys")
+    p_setup.add_argument("--team-names", default=None, help="Comma-separated explicit team names (e.g. v6-main,v6-2,...)")
     p_setup.add_argument("--tick-ms", type=int, default=1000, help="Tick interval in ms (default: 1000)")
     p_setup.add_argument("--ticks", type=int, default=50, help="Playing ticks (default: 50)")
     p_setup.add_argument("--auction-sec", type=int, default=3, help="Auction round duration in seconds (default: 3)")
     p_setup.add_argument("--starting-balance", type=int, default=100000, help="Starting cash per team (default: 100000)")
     p_setup.add_argument("--start-auction", action="store_true", help="Immediately start auction after publishing")
     p_setup.set_defaults(func=cmd_setup_game)
+
+    p_prev = sub.add_parser("preview", help="Preview a generated or zipped map in browser via map-renderer")
+    _add_map_args(p_prev)
+    p_prev.add_argument("--map-zip", default=None, help="Existing map .zip to preview")
+    p_prev.add_argument("--port", type=int, default=8765, help="Local HTTP port (default: 8765)")
+    p_prev.set_defaults(func=cmd_preview)
 
     args = parser.parse_args()
     args.func(args)

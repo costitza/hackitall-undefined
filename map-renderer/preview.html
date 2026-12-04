@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SpiceRush Map Preview (map-renderer)</title>
+  <link rel="stylesheet" href="./map.css" />
+  <link rel="stylesheet" href="./themes/desert-planet.css" />
+  <style>
+    body { margin: 0; padding: 20px; background: #1c1510; color: #ead7b0; font-family: Georgia, serif; }
+    .theme-desert-planet { max-width: 1200px; margin: 0 auto; }
+    .theme-header { padding: 14px 18px; display: flex; justify-content: space-between; align-items: center; gap: 16px; }
+    .theme-kicker { font-size: 11px; text-transform: uppercase; margin-bottom: 4px; }
+    .theme-title { font-size: 20px; font-weight: 700; margin: 0; }
+    .theme-description { font-size: 12px; margin: 4px 0 0; }
+    .theme-stage { height: 680px; }
+    .retail-map { width: 100%; height: 100%; position: relative; }
+    .retail-map canvas { width: 100%; height: 100%; display: block; }
+    #controls { margin-top: 10px; }
+    #status { font-size: 12px; color: #cbb583; }
+  </style>
+</head>
+<body>
+  <div class="theme-desert-planet">
+    <div class="theme-header">
+      <div>
+        <div class="theme-kicker">Orbital Survey • map-renderer</div>
+        <h1 class="theme-title" id="map-title">Loading map...</h1>
+        <p class="theme-description" id="map-desc"></p>
+      </div>
+      <div id="status"></div>
+    </div>
+    <div class="theme-stage">
+      <div class="retail-map" id="map-root">
+        <canvas id="map-canvas"></canvas>
+      </div>
+    </div>
+    <div id="controls" style="padding: 0 16px 16px;"></div>
+  </div>
+
+  <script type="module">
+    import { createMapRenderer } from './renderer.mjs';
+    import { attachMapInteractions } from './interactions.mjs';
+    import { createMapControls } from './controls.mjs';
+
+    const params = new URLSearchParams(location.search);
+    const dataUrl = params.get('data') || '/preview-data.json';
+
+    const res = await fetch(dataUrl);
+    const data = await res.json();
+
+    document.getElementById('map-title').textContent = data.outline?.name || 'SpiceRush Map';
+    document.getElementById('map-desc').textContent = data.outline?.description || '';
+    document.getElementById('status').textContent =
+      `${data.zones.length} zones • ${data.stores.length} stores`;
+
+    const canvas = document.getElementById('map-canvas');
+    const renderer = createMapRenderer(canvas, { data, mode: 'preview' });
+    attachMapInteractions(canvas, renderer, {
+      onStoreActivate(store) {
+        document.getElementById('status').textContent =
+          `${store.name} (cap ${store.shelfCapacity}) — zones: ${store.zones.join(', ')}`;
+      },
+    });
+    const controls = createMapControls(document.getElementById('controls'), renderer, { mode: 'preview' });
+    controls.refresh();
+    renderer.render();
+  </script>
+</body>
+</html>
