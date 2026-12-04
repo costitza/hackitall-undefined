@@ -219,12 +219,16 @@ class AuctionStrategy:
             step = max(150, min(800, int(max_bid * 0.04)))
 
             if ms_rem <= snipe_trigger_ms:
-                # Final RTT-calibrated snipe: adapt jump to store scarcity so we don't overpay in abundance.
+                # Final RTT-calibrated snipe: adapt jump to store scarcity & round duration.
                 top_20_cut = rem_caps[min(len(rem_caps) - 1, max(0, int(len(rem_caps) * 0.20) - 1))] if rem_caps else 0
-                is_scarce = unowned_count <= 10 or must_fill or desperate or vorp_cap >= top_20_cut
-                jump_frac = 0.20 if is_scarce else 0.12
-                cap_frac = 0.25 if is_scarce else 0.16
-                min_jump = 1500 if is_scarce else 900
+                is_megahub = vorp_cap >= top_20_cut
+                is_scarce = unowned_count <= 10 or must_fill or desperate or is_megahub
+                if round_dur_s >= 6 and is_megahub:
+                    jump_frac, cap_frac, min_jump = 0.35, 0.45, 2500
+                elif is_scarce:
+                    jump_frac, cap_frac, min_jump = 0.20, 0.25, 1500
+                else:
+                    jump_frac, cap_frac, min_jump = 0.12, 0.16, 900
                 snipe_jump = max(step, min(int(max_bid * cap_frac), max(min_jump, int(high * jump_frac))))
                 offer = min(max_bid, high + snipe_jump)
             else:
