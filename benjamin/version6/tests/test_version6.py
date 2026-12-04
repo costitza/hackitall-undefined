@@ -118,12 +118,12 @@ class TestVersion6(unittest.TestCase):
         strat.decide_and_act()
 
         self.assertEqual(world.playing_ticks, 500)
-        # Expect probe + base-load (25t) + peak/buffer (5t)
+        # Expect probe + base-load (25t) + peak/buffer (12t in long games)
         self.assertEqual(api.create_contract.call_count, 3)
         base_dur = api.create_contract.call_args_list[1][0][4]
         peak_dur = api.create_contract.call_args_list[2][0][4]
         self.assertEqual(base_dur, 25)
-        self.assertEqual(peak_dur, 5)
+        self.assertEqual(peak_dur, 12)
 
 
 if __name__ == "__main__":

@@ -233,10 +233,11 @@ class BeamTradingStrategy:
                 stores_remaining = max(1, len(owned) - idx_st)
                 per_store_cash = self.world.balance // stores_remaining if stores_remaining > 1 else self.world.balance
 
-                # Pillar 4: Base-Load (up to 50t when cash-rich, 25t mid, 15t early) + Peak/Buffer (5t).
+                # Pillar 4: Base-Load (up to 50t when cash-rich, 25t mid, 15t early) + Peak/Buffer (12t long, 5t late/tight).
                 pref_base_dur = server_max_dur if self.world.balance >= 200_000 else (25 if self.world.balance >= 60_000 else 15)
+                pref_peak_dur = 12 if (ticks_left > 80 and self.world.balance >= 40_000) else 5
                 base_dur = min(server_max_dur, ticks_left, pref_base_dur)
-                peak_dur = min(server_max_dur, ticks_left, 5)
+                peak_dur = min(server_max_dur, ticks_left, pref_peak_dur)
 
                 base_qty, peak_qty = self._compute_base_and_peak_order(
                     sim_state, zones, params, best_price, ticks_left, base_dur, peak_dur, cheapest_sup_price

@@ -219,8 +219,13 @@ class AuctionStrategy:
             step = max(150, min(800, int(max_bid * 0.04)))
 
             if ms_rem <= snipe_trigger_ms:
-                # Final RTT-calibrated snipe: jump decisively above high without overpaying full VORP on low-bid rounds.
-                snipe_jump = max(step, min(int(max_bid * 0.25), max(1500, int(high * 0.18))))
+                # Final RTT-calibrated snipe: adapt jump to store scarcity so we don't overpay in abundance.
+                top_20_cut = rem_caps[min(len(rem_caps) - 1, max(0, int(len(rem_caps) * 0.20) - 1))] if rem_caps else 0
+                is_scarce = unowned_count <= 10 or must_fill or desperate or vorp_cap >= top_20_cut
+                jump_frac = 0.20 if is_scarce else 0.12
+                cap_frac = 0.25 if is_scarce else 0.16
+                min_jump = 1500 if is_scarce else 900
+                snipe_jump = max(step, min(int(max_bid * cap_frac), max(min_jump, int(high * jump_frac))))
                 offer = min(max_bid, high + snipe_jump)
             else:
                 # Modest early probe without revealing our max_bid.
