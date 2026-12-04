@@ -113,6 +113,12 @@ class TestBeamTradingAndAuction(unittest.TestCase):
         # Verify cheapest supplier (id=2) was selected.
         self.assertEqual(api.create_contract.call_args[0][0], 2)
 
+        # Next tick arrives BEFORE SSE ContractsEvent updates world.contracts:
+        # optimistic tracking must prevent double-ordering.
+        world.tick = 6
+        strat.decide_and_act()
+        self.assertEqual(api.create_contract.call_count, 1)
+
     def test_auction_waits_before_deadline_and_bids_near_end(self):
         api = MagicMock()
         api.bid.return_value = True

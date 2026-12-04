@@ -27,16 +27,36 @@ class SSEListener:
         self.trading_strat = trading_strat
         self.lock = threading.Lock()
         self._stop_event = threading.Event()
+        self._acted_tick0 = False
+        self._pending_tick: int | None = None
+        self._pending_since: float = 0.0
+        self._got_market = False
+        self._got_contracts = False
+
+    def _run_pending_trading_locked(self):
+        if self._pending_tick is None or self.world.phase != "PLAYING":
+            return
+        self._pending_tick = None
+        self.trading_strat.decide_and_act()
 
     def _auction_timer_loop(self):
         while not self._stop_event.is_set():
-            time.sleep(0.25)
+            time.sleep(0.05)
             with self.lock:
                 if self.world.phase == "AUCTION" and self.world.open_auctions:
                     try:
                         self.auction_strat.decide_and_act()
                     except Exception as e:
                         log.debug(f"Auction timer error: {e}")
+                elif (
+                    self.world.phase == "PLAYING"
+                    and self._pending_tick is not None
+                    and (time.monotonic() - self._pending_since) >= 0.15
+                ):
+                    try:
+                        self._run_pending_trading_locked()
+                    except Exception as e:
+                        log.error(f"Trading timer error: {e}")
 
     def run(self):
         timer_thread = threading.Thread(target=self._auction_timer_loop, daemon=True)
@@ -97,7 +117,16 @@ class SSEListener:
                         self.world.net_worth = int(row.get("score", self.world.net_worth))
 
                 if self.world.phase == "PLAYING":
-                    self.trading_strat.decide_and_act()
+                    if self.world.tick == 0:
+                        self._acted_tick0 = True
+                        self.trading_strat.decide_and_act()
+                    else:
+                        # Server broadcasts tick -> zone-stats -> market -> contracts.
+                        # Wait up to 150ms for market & contracts so we never act on stale data.
+                        self._pending_tick = self.world.tick
+                        self._pending_since = time.monotonic()
+                        self._got_market = False
+                        self._got_contracts = False
                 elif self.world.phase == "FINISHED":
                     log.info(
                         f"Game finished! NetWorth={self.world.net_worth} | Cash={self.world.balance}"
@@ -112,6 +141,13 @@ class SSEListener:
                         self.world.stores[sid]["rating"] = float(
                             st.get("rating", self.world.stores[sid]["rating"])
                         )
+                if self.world.phase == "PLAYING" and self.world.tick == 0 and not self._acted_tick0:
+                    self._acted_tick0 = True
+                    self.trading_strat.decide_and_act()
+                elif self.world.phase == "PLAYING" and self._pending_tick is not None:
+                    self._got_market = True
+                    if self._got_contracts:
+                        self._run_pending_trading_locked()
 
             elif event_type == "contracts":
                 for c in data.get("contracts", []):
@@ -120,6 +156,10 @@ class SSEListener:
                         self.world.contracts[cid] = c
                 for cid in data.get("expired", []) + data.get("cancelled", []):
                     self.world.contracts.pop(cid, None)
+                if self.world.phase == "PLAYING" and self._pending_tick is not None:
+                    self._got_contracts = True
+                    if self._got_market:
+                        self._run_pending_trading_locked()
 
             elif event_type == "zone-stats":
                 zones_list = data if isinstance(data, list) else data.get("zones", [])
@@ -158,7 +198,8 @@ class SSEListener:
                     self.world.update_from_game_state(self.api.get_game_state(), self.api)
                     for st in self.world.my_stores():
                         if st["price"] <= 0:
-                            init_p = max(1, int(self.world.reservation_price * 0.5))
+                            # Park at ceil(reservation_price) until deliveries arrive to prevent stockout penalty.
+                            init_p = max(1, int(-(-self.world.reservation_price // 1)))
                             if self.api.set_price(st["id"], init_p):
                                 st["price"] = init_p
                 else:
