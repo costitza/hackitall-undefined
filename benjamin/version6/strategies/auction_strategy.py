@@ -145,8 +145,9 @@ class AuctionStrategy:
             max_stores=max_stores,
         )
 
-        # Keep ~12k-14k working capital (cash regenerates quickly in 500-tick games).
-        reserve_cash = 12_000 if len(self.world.stores) >= 24 else max(12_000, int(start_cash * 0.14))
+        # Keep ~12k working capital before store #1, and ~10k once we already have 1 store (cash regenerates fast).
+        base_reserve = 10_000 if (len(owned) + leading_open >= 1 and len(self.world.stores) >= 24) else 12_000
+        reserve_cash = base_reserve if len(self.world.stores) >= 24 else max(12_000, int(start_cash * 0.14))
         cash_avail = self.world.balance - committed - reserve_cash
         if cash_avail <= 0:
             return
@@ -162,14 +163,17 @@ class AuctionStrategy:
             key=lambda a: (int(a.get("endsAtEpochMs") or 0), -vorp_caps.get(self._resolve_store_id(a), 0)),
         )
 
-        # Hunt only Top 15% mega-hubs early, then Top 25% mid-auction.
+        # Hunt Top 15% mega-hubs for store #1, then relax to Top 45% for store #2 to avoid late bidding wars.
         rem_caps = sorted(
             (vorp_caps.get(st.get("id"), 0) for st in unowned_stores),
             reverse=True,
         )
         early_cut = 0
         if unowned_count > max(6, slots_left * 4) and rem_caps:
-            frac = 0.15 if unowned_count > max(12, slots_left * 7) else 0.25
+            if len(owned) + leading_open >= 1:
+                frac = 0.45
+            else:
+                frac = 0.15 if unowned_count > max(12, slots_left * 7) else 0.25
             k_idx = min(len(rem_caps) - 1, max(slots_left, int(len(rem_caps) * frac)) - 1)
             early_cut = rem_caps[k_idx]
 
@@ -197,7 +201,7 @@ class AuctionStrategy:
             desperate = (len(owned) + leading_open == 0) and (
                 unowned_count <= 4 or (len(self.world.open_auctions) <= 2 and unowned_count <= 6)
             )
-            must_fill = unowned_count <= slots_left + 1
+            must_fill = unowned_count <= slots_left + 3
             if not (desperate or must_fill) and early_cut > 0 and vorp_cap < early_cut:
                 continue
 
