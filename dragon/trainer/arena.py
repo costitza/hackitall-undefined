@@ -261,7 +261,7 @@ def set_display_names(server: str, roster: list[dict], labels: dict[str, str]):
 def format_standings(standings: list[dict], scenario: str = "", seed: int = 0) -> str:
     out = [f"Clasament (harta {scenario}, seed {seed}):"]
     for e in standings:
-        mark = "   <== botul tau" if e["bot"].startswith("DRAGON (tu)") else ""
+        mark = "   <== botul tau" if "(tu)" in e["bot"] else ""
         cls = f" [{e['classification']}]" if e.get("classification") else ""
         out.append(f"{e['rank']:3d}. {e['bot']:<22} {e['score']:>10,}  ({e['team']}){cls}{mark}")
     return "\n".join(out) + "\n"
