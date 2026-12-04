@@ -19,6 +19,17 @@ class GameAPI:
         r.raise_for_status()
         return r.json()
 
+    def set_display_name(self, display_name: str) -> bool:
+        try:
+            r = self.session.put(
+                f"{self.base_url}/teams/me",
+                json={"displayName": display_name},
+                timeout=3,
+            )
+            return r.ok
+        except Exception:
+            return False
+
     def get_game_state(self) -> dict:
         r = self.session.get(f"{self.base_url}/game/state", timeout=5)
         r.raise_for_status()

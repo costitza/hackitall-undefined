@@ -128,9 +128,18 @@ class SSEListener:
                         self._got_market = False
                         self._got_contracts = False
                 elif self.world.phase == "FINISHED":
+                    try:
+                        self.world.update_from_game_state(self.api.get_game_state(), self.api)
+                    except Exception:
+                        pass
                     log.info(
                         f"Game finished! NetWorth={self.world.net_worth} | Cash={self.world.balance}"
                     )
+                    for idx, row in enumerate(data.get("leaderboard", []), start=1):
+                        tname = row.get("teamName", "")
+                        dname = self.world.team_display_names.get(tname) or tname
+                        marker = " <== us" if tname == self.world.team_name else ""
+                        log.info(f"   {idx}. {dname:<16} score {row.get('score', 0)}{marker}")
                     return True
 
             elif event_type == "market":
