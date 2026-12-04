@@ -97,7 +97,7 @@ PIDS+=($!)
   2>&1 | sed -u 's/^/[dragon]  /' &
 PIDS+=($!)
 
-"$PYTHON" -u "$ROOT_DIR/Cockson/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[3]}" \
+"$PYTHON" -u "$ROOT_DIR/Cockson/v2/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[3]}" \
   2>&1 | sed -u 's/^/[cockson] /' &
 PIDS+=($!)
 
@@ -127,7 +127,7 @@ if [[ "$FILL_20" -eq 1 ]]; then
   for i in $(seq 17 19); do
     bname=$(printf "cck-c%02d" "$((i - 16))")
     set_display_name "${KEYS[$i]}" "$bname"
-    "$PYTHON" -u "$ROOT_DIR/Cockson/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
+    "$PYTHON" -u "$ROOT_DIR/Cockson/v2/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[$i]}" \
       >/dev/null 2>&1 &
     PIDS+=($!)
   done

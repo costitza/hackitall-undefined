@@ -67,20 +67,26 @@ def generate_map_data(
     zone_names = _unique_names(rng, PREFIXES, ZONE_TYPES, zone_count)
     supplier_names = _unique_names(rng, PREFIXES, SUPPLIER_SUFFIXES, supplier_count)
 
-    shelf_choices = [220, 260, 310, 350, 390, 400, 440]
+    shelf_choices = [180, 220, 260, 310, 350, 400, 440, 500, 560]
     stores = [
         {"name": sname, "shelfCapacity": rng.choice(shelf_choices)}
         for sname in store_names
     ]
 
-    # Distribute every store to 1 zone first, then assign ~25% of stores to an ADJACENT 2nd zone.
+    # Distribute every store to 1 zone (varying 2-5 stores/zone), then assign ~20% to a 2nd
+    # adjacent zone and ~8% to a 3rd adjacent zone (hubs).
     cols = max(1, math.ceil(math.sqrt(zone_count)))
     zone_stores: list[list[str]] = [[] for _ in range(zone_count)]
     store_primary_zone: dict[str, int] = {}
     shuffled_stores = list(store_names)
     rng.shuffle(shuffled_stores)
     for i, sname in enumerate(shuffled_stores):
-        zi = i % zone_count
+        if i < zone_count * 2:
+            zi = i % zone_count
+        else:
+            # Prefer zones with fewer than 5 stores, with randomness for varied zone density
+            open_z = [z for z in range(zone_count) if len(zone_stores[z]) < 5] or list(range(zone_count))
+            zi = rng.choice(open_z)
         zone_stores[zi].append(sname)
         store_primary_zone[sname] = zi
 
@@ -95,22 +101,26 @@ def generate_map_data(
                 out.append(ozi)
         return out
 
-    extra_count = max(0, round(store_count * 0.25))
-    for sname in rng.sample(store_names, min(extra_count, store_count)):
+    extra_2_count = max(0, round(store_count * 0.22))
+    hub_3_count = max(0, round(store_count * 0.08))
+    multi_stores = rng.sample(store_names, min(extra_2_count + hub_3_count, store_count))
+    for idx, sname in enumerate(multi_stores):
         zi0 = store_primary_zone[sname]
-        candidates = [zi for zi in _neighbors(zi0) if sname not in zone_stores[zi]]
-        if not candidates:
-            candidates = [zi for zi in range(zone_count) if sname not in zone_stores[zi]]
-        if candidates:
-            min_len = min(len(zone_stores[zi]) for zi in candidates)
-            smallest = [zi for zi in candidates if len(zone_stores[zi]) == min_len]
-            zone_stores[rng.choice(smallest)].append(sname)
+        needed_extra = 2 if idx < hub_3_count else 1
+        for _ in range(needed_extra):
+            candidates = [zi for zi in _neighbors(zi0) if sname not in zone_stores[zi]]
+            if not candidates:
+                candidates = [zi for zi in range(zone_count) if sname not in zone_stores[zi]]
+            if candidates:
+                min_len = min(len(zone_stores[zi]) for zi in candidates)
+                smallest = [zi for zi in candidates if len(zone_stores[zi]) == min_len]
+                zone_stores[rng.choice(smallest)].append(sname)
 
-    # Distribute total population (~players * pop_per_player) with +-35% variation per zone
+    # Distribute total population (~players * pop_per_player) with wide variation (rich hubs vs outskirts)
     total_pop = players * pop_per_player
-    raw_weights = [rng.uniform(0.65, 1.35) for _ in range(zone_count)]
+    raw_weights = [rng.uniform(0.40, 1.65) for _ in range(zone_count)]
     weight_sum = sum(raw_weights)
-    populations = [max(50, int(round(total_pop * w / weight_sum / 10.0) * 10)) for w in raw_weights]
+    populations = [max(80, int(round(total_pop * w / weight_sum / 10.0) * 10)) for w in raw_weights]
 
     zones = [
         {"name": zname, "population": populations[i], "stores": zone_stores[i]}
@@ -120,12 +130,12 @@ def generate_map_data(
     # Size total supplier capacity to total_population * demand_per_customer * supplier_mult
     total_demand = sum(populations) * demand_per_customer
     target_cap = total_demand * supplier_mult
-    sup_weights = [rng.uniform(0.80, 1.20) for _ in range(supplier_count)]
+    sup_weights = [rng.uniform(0.55, 1.55) for _ in range(supplier_count)]
     sup_w_sum = sum(sup_weights)
 
     suppliers = []
     for i, sup_name in enumerate(supplier_names):
-        price = rng.randint(18, 24)
+        price = rng.randint(16, 26)
         cap = max(100, int(round(target_cap * sup_weights[i] / sup_w_sum)))
         suppliers.append(
             {
@@ -161,17 +171,17 @@ def generate_map_data(
         "#d1b561", "#9961d1", "#61a8d1", "#d18861", "#7dd161", "#d1618f",
         "#61d1a8", "#b561d1",
     ]
-    step = 0.088
+    step = 0.095
     zone_centers: list[tuple[float, float]] = []
     zone_radii_deg: list[float] = []
     zones_geo = []
     max_pop = max(1, max(populations))
     for i, z in enumerate(zones):
         row, col = divmod(i, cols)
-        cx = round(0.18 + col * step + rng.uniform(-0.009, 0.009), 5)
-        cy = round(0.14 + row * step + rng.uniform(-0.009, 0.009), 5)
+        cx = round(0.18 + col * step + rng.uniform(-0.024, 0.024), 5)
+        cy = round(0.14 + row * step + rng.uniform(-0.024, 0.024), 5)
         zone_centers.append((cx, cy))
-        radius = int(round(5600 + 1600 * (z["population"] / max_pop)))
+        radius = int(round(5000 + 3000 * (z["population"] / max_pop)))
         zone_radii_deg.append(radius / 111000.0)
         zones_geo.append(
             {

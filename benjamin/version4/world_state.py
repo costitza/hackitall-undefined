@@ -101,6 +101,11 @@ class WorldState:
                     detail = api.get_store(sid)
                 except Exception:
                     detail = st
+                zone_names = [
+                    z.get("name") if isinstance(z, dict) else z
+                    for z in (detail.get("zones") or detail.get("zoneNames") or [])
+                ]
+                zone_names = [zn for zn in zone_names if zn]
                 self.stores[sid] = {
                     "id": sid,
                     "name": detail.get("name", f"Store-{sid}"),
@@ -109,7 +114,12 @@ class WorldState:
                     "rating": float(st.get("rating", 3.0)),
                     "inventory": extract_inventory_qty(st.get("inventory", 0)),
                     "price": 0,
+                    "zoneNames": zone_names,
                 }
+                if zone_names:
+                    for z in self.zones.values():
+                        if z.get("name") in zone_names and sid not in z["storeIds"]:
+                            z["storeIds"].append(sid)
             else:
                 self.stores[sid]["owner"] = st.get("owner", self.stores[sid]["owner"])
                 self.stores[sid]["rating"] = float(st.get("rating", self.stores[sid]["rating"]))
