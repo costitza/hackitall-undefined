@@ -12,32 +12,40 @@ from dataclasses import asdict, dataclass, fields
 @dataclass
 class Params:
     # ------------------------------------------------ Bot 3: licitație („Sniper-ul”)
-    bid_conf: float = 0.55            # ce fracție din valoarea estimată a magazinului acceptăm să plătim
-    bid_conf_top: float = 0.80        # ... pentru magazinele din topul celor rămase
-    top_quantile: float = 0.30        # ce înseamnă „top” (fracție din magazinele rămase)
-    desperate_conf: float = 1.40      # fără niciun magazin spre final: DNQ e mai rău decât orice preț
-    desperate_rounds: int = 4         # câte runde înainte de final intrăm în modul disperat
-    value_efficiency: float = 0.80    # cât din profitul teoretic realizăm efectiv (ramp-up, concurență)
+    # Valorile implicite de mai jos sunt găsite de antrenor pe simulatorul de licitație (40 de magazine,
+    # 20 de echipe, 2 / echipă, 4 amestecuri de rivali) și verificate pe simulări nevăzute.
+    # Regula de oprire optimă: plătim pe magazinul curent cel mult valoare − profitul pe care l-am
+    # obține așteptând un magazin următor; ținta ofertei = prețul de piață învățat + o marjă.
+    price_ratio_prior: float = 0.18   # raportul preț/valoare presupus înainte să vedem vreo rundă închisă
+    ratio_memory: int = 10            # câte runde închise recente folosim ca să învățăm prețul pieței
+    ratio_decay: float = 0.56         # cât contează o rundă mai veche față de una mai nouă
+    p_win: float = 0.28               # probabilitatea să câștigăm o rundă pe care o încercăm
+    overbid: float = 0.47             # oferta finală = prețul de piață estimat × (1 + atât)
+    max_value_frac: float = 0.95      # nu plătim niciodată peste atât din valoarea estimată (fără mod disperat)
+    desperate_conf: float = 1.10      # fără niciun magazin spre final: DNQ e mai rău decât orice preț
+    desperate_target_frac: float = 0.85  # în modul disperat oferta finală e măcar atât din plafon
+    desperate_rounds: int = 3         # câte runde înainte de final intrăm în modul disperat
+    fill_rounds: int = 4              # mod „umplere”: locuri libere și ≤ locuri + atâtea runde rămase
+    fill_target_frac: float = 0.90    # ... oferta finală e măcar atât din plafon (sau câștigul garantat)
+    memory_weight: float = 0.5        # cât contează prețul pieței văzut în runda trecută (fișierul de memorie)
+    value_efficiency: float = 0.55    # cât din profitul teoretic realizăm efectiv (ramp-up, concurență)
     own_fill: float = 0.90            # ce fracție din magazine estimăm că vor fi deținute
-    reserve_ticks: float = 1.3        # cash păstrat pentru marfă: × un ciclu de contract per magazin
-    max_store_spend_frac: float = 0.65  # plafon total pentru magazine (din cash-ul de start)
+    reserve_ticks: float = 0.9        # cash păstrat pentru marfă: × un ciclu de contract per magazin
+    reserve_contract_ticks: int = 8   # ... un „ciclu” = un contract de atâtea tick-uri (nu limita serverului)
+    max_store_spend_frac: float = 0.79  # plafon total pentru magazine (din cash-ul de start)
     snipe_early_ms: int = 1800        # prima ofertă (dacă nu conducem) cu atât înainte de final
-    snipe_final_ms: int = 280         # ultima ofertă: latență + atât înainte de final
+    snipe_final_ms: int = 160         # ultima ofertă: latență + atât înainte de final
     snipe_safety_ms: int = 90         # marjă suplimentară peste latența măsurată
-    snipe_final_frac: float = 0.85    # ultima ofertă = max(high + pas, fracția asta × plafon) când e concurență mare
-    cheap_final_frac: float = 0.12    # ... când sunt mult mai multe magazine decât cumpărători
-    scarcity_lo: float = 0.6          # (sloturi libere ale tuturor / runde rămase) sub care e „belșug”
-    scarcity_hi: float = 1.2          # peste care e „criză” (licitație agresivă)
-    cheap_selectivity: float = 0.4    # în belșug licităm doar pe magazinele din topul ăsta al celor rămase
-    open_frac: float = 0.12           # prima ofertă când nu a licitat nimeni (× plafon)
+    open_frac: float = 0.46           # oferta devreme = atât × ținta (nu dezvăluim tot de la început)
     bid_step_frac: float = 0.06       # pasul minim față de oferta curentă
     bid_step_min: int = 50
     early_shot: bool = True           # trimitem și oferta „devreme”
 
     # ------------------------------------------------ Bot 1: prețuri („Dinamicul”)
-    rating_weight: float = 1.0        # multiplicator pe valoarea unui punct de rating
+    rating_horizon: int = 80          # pe câte tick-uri înainte socotim câștigul dintr-un rating mai bun
+    rating_weight: float = 1.13        # multiplicator pe valoarea unui punct de rating
     default_rival_price_frac: float = 0.62   # prețul rivalilor (× R) până îl deducem din rating
-    rival_avg_ema: float = 0.4        # netezirea estimării prețului mediu al zonei
+    rival_avg_ema: float = 0.9        # netezirea estimării prețului mediu al zonei
     solo_zone_ticks: int = 2          # câte tick-uri fără semnal de preț => zona e „solo”
 
     # ------------------------------------------------ Bot 6: MPC („Strategul pe 5 pași”)
@@ -46,13 +54,17 @@ class Params:
     mpc_offsets: tuple = (-10, -6, -3, -2, -1, 1, 2, 3, 6, 10)
 
     # ------------------------------------------------ Bot 2: aprovizionare („Rechinul”)
-    supply_buffer: float = 0.12       # comandăm cu atât peste vânzările estimate
+    contract_ticks_pref: int = 20     # durata dorită a unui contract (≤ limita serverului). Lung = mai ieftin
+                                      # pe unitate (D/(D−1)), scurt = mai flexibil și mai puțin cash blocat
+    min_contract_ticks: int = 3       # dacă nu ne permitem durata dorită, scurtăm contractul până la atât
+    supply_buffer: float = 0.20       # comandăm cu atât peste vânzările estimate (la marja de referință)
+    buffer_ref_margin: float = 1.2    # marja (preț − cost) / cost la care buffer-ul e exact supply_buffer
     base_premium: int = 1             # supralicitare peste prețul listat la furnizorii ieftini
-    premium_max: int = 4              # maxim după congestie repetată
+    premium_max: int = 6              # maxim după congestie repetată
     first_wave_premium: int = 2       # prima la tick 0–1 (cursa pentru furnizorul ieftin)
     spread_penalty: float = 0.6       # cât de mult evităm să comandăm tot de la același furnizor
     cheap_tier: int = 1               # „ieftin” = listat <= minim + atât
-    min_qty_frac: float = 0.08
+    min_qty_frac: float = 0.10        # cantitatea minimă a unui contract (× ținta)
     min_qty_abs: int = 3
     cash_buffer: int = 1500           # nu coborâm cash-ul sub atât prin contracte
     order_margin_min: float = 1.08    # comandăm doar dacă prețul de vânzare > cost unitar × atât

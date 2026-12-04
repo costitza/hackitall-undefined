@@ -112,11 +112,17 @@ class SupplyManager:
         if not m or not s.suppliers or dec is None:
             return 0
         N, T = s.tick, ctx.T
-        D = M.best_duration(N, T, ctx.cap_duration())
+        D = M.best_duration(N, T, ctx.contract_duration())
         if D < 2:
             return 0
         shelf = int(m["shelfCapacity"])
-        q_target = min(shelf, math.ceil(dec.q_ss * (1.0 + p.supply_buffer)))
+        # buffer „newsvendor”: cu cât marja e mai mare (o vânzare pierdută costă mult, plus rating),
+        # cu atât merită mai mult stoc de siguranță; o unitate în plus costă doar cash blocat
+        c_unit = ctx.replacement_cost()
+        p_sell = max(dec.p_ss, dec.p_sale or 0)
+        margin_ratio = (p_sell - c_unit) / max(1.0, c_unit)
+        buffer = p.supply_buffer * min(2.0, max(0.5, margin_ratio / max(0.05, p.buffer_ref_margin)))
+        q_target = min(shelf, math.ceil(dec.q_ss * (1.0 + buffer)))
         if q_target <= 0:
             return 0
         cover = ctx.deliveries_at(sid, N + 2, include_queued=True)
@@ -124,7 +130,7 @@ class SupplyManager:
         need = q_target - cover - leftover
         need = min(need, shelf - cover - leftover)
         # final de joc: nu comanda mai mult decât se mai poate vinde
-        if T - N <= 2 * ctx.cap_duration():
+        if T - N <= 2 * ctx.contract_duration():
             future = sum(ctx.deliveries_at(sid, t, include_queued=True) for t in range(N + 2, T + 1))
             remaining_demand = dec.q_ss * max(0, T - N - 1)
             need = min(need, int(remaining_demand - future - leftover))
@@ -149,7 +155,8 @@ class SupplyManager:
         offers.sort(key=lambda x: (x[0], -self._free_capacity(x[3], pending)))
 
         spent = 0
-        sale_price = dec.p_ss
+        # comandăm dacă marfa se poate vinde cu profit (prețul de profit maxim, nu cel scăzut pentru rating)
+        sale_price = max(dec.p_ss, dec.p_sale or 0)
         for _, ucost, offer, sup in offers:
             if need < min_qty:
                 break
@@ -160,13 +167,22 @@ class SupplyManager:
                 continue
             qty = min(need, free)
             budget = cash - spent - p.cash_buffer
-            if offer * qty * D > budget:
-                qty = budget // max(1, offer * D)
+            d = D
+            if offer * qty * d > budget:
+                # întâi scurtăm contractul (cost pe unitate puțin mai mare), abia apoi tăiem din cantitate
+                d = max(p.min_contract_ticks, min(D, budget // max(1, offer * qty)))
+                if T > 0 and N + d > T + 1:
+                    d = max(2, T + 1 - N)
+                if offer * qty * d > budget:
+                    qty = budget // max(1, offer * d)
+                ucost = M.unit_cost(offer, N, d, T, ctx.gp.cancel_penalty_pct)
+                if ucost * p.order_margin_min > sale_price:
+                    continue
             if qty < min_qty:
                 log.info("Cash insuficient pentru marfă la magazinul %d", sid)
                 break
             try:
-                self.c.submit_contract(sup["id"], sid, qty, offer, D)
+                self.c.submit_contract(sup["id"], sid, qty, offer, d)
             except ApiError as e:
                 lim = re.search(r"limit of (\d+) ticks", e.message)
                 if lim:
@@ -177,10 +193,10 @@ class SupplyManager:
                 if "Insufficient balance" in e.message or e.status == 429:
                     break
                 continue
-            cost = offer * qty * D
+            cost = offer * qty * d
             spent += cost
             need -= qty
             pending[int(sup["id"])] = pending.get(int(sup["id"]), 0) + qty
             log.info("CONTRACT mag.%d <- %s: %d/tick × %d ticks la %d (cost %d, %.2f/unit livrat)",
-                     sid, sup.get("name"), qty, D, offer, cost, ucost)
+                     sid, sup.get("name"), qty, d, offer, cost, ucost)
         return spent

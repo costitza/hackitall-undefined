@@ -43,7 +43,7 @@ def default_map() -> dict:
     }
 
 
-SCENARIOS = ("default", "scarcity", "crowded", "sparse", "rich", "random")
+SCENARIOS = ("default", "contest", "scarcity", "crowded", "sparse", "rich", "random")
 
 
 def generate_map(kind: str = "random", seed: int = 0) -> dict:
@@ -51,8 +51,9 @@ def generate_map(kind: str = "random", seed: int = 0) -> dict:
     rnd = random.Random(seed)
     if kind == "default":
         return default_map()
-    n_zones = {"scarcity": 8, "crowded": 6, "sparse": 10, "rich": 8}.get(kind, rnd.randint(5, 10))
-    n_stores = {"scarcity": 24, "crowded": 14, "sparse": 30, "rich": 24}.get(kind, rnd.randint(14, 32))
+    # „contest” = formatul anunțat pentru concurs: 40 de magazine (2 / echipă la ~20 de echipe)
+    n_zones = {"scarcity": 8, "crowded": 6, "sparse": 10, "rich": 8, "contest": 13}.get(kind, rnd.randint(5, 10))
+    n_stores = {"scarcity": 24, "crowded": 14, "sparse": 30, "rich": 24, "contest": 40}.get(kind, rnd.randint(14, 32))
     pop_lo, pop_hi = {"rich": (450, 900), "sparse": (150, 350)}.get(kind, (200, 480))
     zones = [{"name": f"Z{seed}-{i}", "population": rnd.randint(pop_lo, pop_hi), "stores": []} for i in range(n_zones)]
     stores = []

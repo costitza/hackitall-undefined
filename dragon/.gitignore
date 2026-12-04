@@ -4,3 +4,9 @@ __pycache__/
 *.log
 trainer/logs/
 trainer/arena_keys.json
+etapa1_licitatie.json
+etapa2_joc.json
+implicit.json
+validare.txt
+dragon_memory.json
+dragon_ticks.csv

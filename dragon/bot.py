@@ -14,7 +14,10 @@ Rulare:
 from __future__ import annotations
 
 import argparse
+import csv
+import json
 import logging
+import os
 import sys
 import threading
 import time
@@ -37,8 +40,13 @@ DECISION_TIMEOUT = 0.20   # după un tick așteptăm market + contracts cel mult
 
 
 class DragonBot:
-    def __init__(self, client: Client, params: Params, gp: M.GameParams):
+    def __init__(self, client: Client, params: Params, gp: M.GameParams, memory_path: str | None = None,
+                 csv_path: str | None = None):
         self.c = client
+        self.memory_path = memory_path
+        self.memory_saved = False
+        self.csv_path = csv_path
+        self.csv_file = None
         self.p = params
         self.s = GameState()
         self.ctx = Ctx(self.s, params, gp)
@@ -54,6 +62,74 @@ class DragonBot:
         self.shelves_loaded = False
         self.parked: set[int] = set()
         self.played = False
+        self.last_lb = 0.0
+        self.load_memory()
+
+    # -------------------------------------------------------------- memorie între runde
+    def load_memory(self):
+        """Prețul pieței văzut la licitația din runda trecută (aceiași rivali) -> estimarea a priori."""
+        if not self.memory_path or not os.path.exists(self.memory_path):
+            return
+        try:
+            with open(self.memory_path, encoding="utf-8") as f:
+                mem = json.load(f)
+            ratio = mem.get("price_ratio")
+            same_server = mem.get("server") == self.c.server     # testele de acasă nu influențează concursul
+            if ratio is not None and same_server and time.time() - float(mem.get("time", 0)) < 12 * 3600:
+                w = self.p.memory_weight
+                old = self.p.price_ratio_prior
+                self.p.price_ratio_prior = (1 - w) * old + w * float(ratio)
+                log.info("Memorie din runda trecută: piața a plătit ~%.0f%% din valoare -> estimare %.2f (era %.2f)",
+                         100 * float(ratio), self.p.price_ratio_prior, old)
+        except Exception as e:
+            log.debug("memorie ilizibilă: %s", e)
+
+    def save_memory(self):
+        if self.memory_saved or not self.memory_path:
+            return
+        self.memory_saved = True
+        try:
+            summary = self.sniper.market_summary()
+            if summary.get("price_ratio") is None:
+                return
+            summary["time"] = time.time()
+            summary["server"] = self.c.server
+            with open(self.memory_path, "w", encoding="utf-8") as f:
+                json.dump(summary, f, indent=2)
+            log.info("Memorie salvată: piața a plătit ~%.0f%% din valoare (%d runde)",
+                     100 * summary["price_ratio"], summary["rounds"])
+        except Exception as e:
+            log.debug("nu am putut salva memoria: %s", e)
+
+    def refresh_leaderboard(self):
+        """Soldurile tuturor echipelor: în licitație nu vin evenimente tick, deci le citim noi."""
+        try:
+            self.s.apply_leaderboard(self.c.leaderboard())
+        except ApiError as e:
+            log.debug("GET /leaderboard: %s", e)
+
+    def write_csv(self, decisions: dict):
+        if not self.csv_path:
+            return
+        try:
+            new = self.csv_file is None
+            if new:
+                self.csv_file = open(self.csv_path, "a", newline="", encoding="utf-8")
+                self.csv_writer = csv.writer(self.csv_file)
+                if self.csv_file.tell() == 0:
+                    self.csv_writer.writerow(["tick", "store", "price", "stock_now", "stock_next", "exp_sold",
+                                              "q_target", "rating", "zone_avg_est", "cash", "score", "reason"])
+            s = self.s
+            for sid, d in decisions.items():
+                m = s.market.get(sid) or {}
+                zones = s.stores.get(sid, {}).get("zones") or []
+                avgs = [self.spy.zone_avg[z] for z in zones if self.spy and z in self.spy.zone_avg]
+                self.csv_writer.writerow([s.tick, s.stores[sid]["name"], d.price, m.get("usedShelfSpace"), d.stock,
+                                          d.exp_sold, d.q_ss, round(float(m.get("rating") or 0), 4),
+                                          round(sum(avgs) / len(avgs), 2) if avgs else "", s.balance, s.score, d.reason])
+            self.csv_file.flush()
+        except Exception as e:
+            log.debug("csv: %s", e)
 
     # -------------------------------------------------------------- citiri
     def refresh_world(self, full: bool = False):
@@ -124,6 +200,7 @@ class DragonBot:
         if not stores:
             return
         self.ensure_market()
+        self.save_memory()                      # licitația s-a terminat: păstrăm ce am învățat
         try:
             s.suppliers = self.c.suppliers() or s.suppliers
         except ApiError as e:
@@ -144,6 +221,7 @@ class DragonBot:
         spent = 0
         for sid in stores:
             spent += self.supply.plan_store(sid, decisions.get(sid), cash - spent)
+        self.write_csv(decisions)
         ms = (time.perf_counter() - t0) * 1000
         parts = []
         for sid in stores:
@@ -181,6 +259,7 @@ class DragonBot:
                             s.on_event(name, data, recv)
                             if name == "auction" and data.get("status") == "CLOSED":
                                 last_refresh = 0.0
+                                self.last_lb = 0.0          # soldurile s-au schimbat (câștigătorul a plătit)
                                 n_rounds = len(s.stores)
                                 if n_rounds and len(s.closed_rounds) >= n_rounds:
                                     fast_poll_until = time.monotonic() + 5.0   # PLAYING începe acum
@@ -214,11 +293,14 @@ class DragonBot:
                             s.tick_wall = 0.0
                             self.decided_tick = s.tick - 1
                     if s.phase == "AUCTION":
+                        if now - self.last_lb > 1.0:
+                            self.last_lb = now
+                            self.refresh_leaderboard()
                         self.sniper.log_values()
                         self.sniper.step()
 
-                if s.my_store_ids():
-                    self.park_new_stores()
+                if s.my_store_ids() and (s.phase == "AUCTION" or s.tick == 0):
+                    self.park_new_stores()          # în joc, prețul îl pune direct modulul de prețuri
 
                 if s.phase == "PLAYING" and self.decided_tick != s.tick:
                     fresh = s.market_tick == s.tick and s.contracts_tick == s.tick
@@ -239,12 +321,16 @@ def main():
     ap = argparse.ArgumentParser(description="Botul Dragon pentru Spice Rush")
     ap.add_argument("--server", default="http://localhost:8080")
     ap.add_argument("--api-key", required=True)
-    ap.add_argument("--playing-ticks", type=int, default=0, help="durata jocului (de la organizatori). IMPORTANT")
+    ap.add_argument("--playing-ticks", type=int, default=500,
+                    help="durata jocului în tick-uri (de la organizatori; concurs ~500). IMPORTANT")
     ap.add_argument("--params", default=None, help="JSON cu parametri (ex. de la trainer)")
     ap.add_argument("--loop", action="store_true", help="după FINISHED așteaptă următorul joc (cele 3 runde)")
     ap.add_argument("--no-mpc", action="store_true")
     ap.add_argument("--log-level", default="INFO")
     ap.add_argument("--log-file", default=None)
+    ap.add_argument("--memory", default="dragon_memory.json",
+                    help="fișier cu ce am învățat la licitația din runda trecută ('' = dezactivat)")
+    ap.add_argument("--csv", default=None, help="scrie un rând pe tick și magazin (analiză după meci)")
     # setări de joc (doar dacă organizatorii le schimbă față de default)
     ap.add_argument("--demand-per-customer", type=float, default=1.5)
     ap.add_argument("--elasticity-k", type=float, default=3.0)
@@ -276,7 +362,8 @@ def main():
                       rating_delta_scale=args.rating_delta_scale, cancel_penalty_pct=args.cancel_penalty_pct,
                       max_contract_fraction=args.max_contract_fraction)
     while True:
-        bot = DragonBot(Client(args.server, args.api_key), params, gp)
+        bot = DragonBot(Client(args.server, args.api_key), Params(**dict(params.__dict__)), gp,
+                        memory_path=args.memory or None, csv_path=args.csv)
         finished = bot.run()
         if not (args.loop and finished):
             break

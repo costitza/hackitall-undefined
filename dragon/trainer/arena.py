@@ -80,10 +80,11 @@ def perturbed(base: Params, rnd: random.Random, style: str) -> Params:
     """Variante ale botului nostru ca adversari (mai agresiv / mai prudent)."""
     p = Params(**{k: v for k, v in base.__dict__.items()})
     if style == "aggressive":
-        p.bid_conf, p.bid_conf_top, p.max_store_spend_frac = 0.8, 1.0, 0.8
-        p.base_premium, p.first_wave_premium = 2, 3
+        p.price_ratio_prior, p.overbid, p.p_win, p.max_value_frac = 0.65, 0.35, 0.3, 1.0
+        p.max_store_spend_frac, p.base_premium, p.first_wave_premium = 0.8, 2, 3
     elif style == "cheap":
-        p.bid_conf, p.bid_conf_top, p.max_store_spend_frac = 0.35, 0.5, 0.45
+        p.price_ratio_prior, p.overbid, p.p_win, p.max_value_frac = 0.25, 0.05, 0.7, 0.6
+        p.max_store_spend_frac = 0.45
     p.rating_weight *= rnd.uniform(0.5, 1.5)
     p.supply_buffer = rnd.uniform(0.0, 0.25)
     return p
@@ -92,7 +93,8 @@ def perturbed(base: Params, rnd: random.Random, style: str) -> Params:
 def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 500, round_s: int = 2,
               scenario: str = "default", seed: int = 0, opponents: str = "dragon:5,naive:7,greedy:7",
               opponent_cmds: list[str] | None = None, server: str = "http://127.0.0.1:8080",
-              secret: str = "changeme-local", auction_strategy: str | None = None, keep_logs: bool = True) -> dict:
+              secret: str = "changeme-local", auction_strategy: str | None = None, keep_logs: bool = True,
+              compare: list[str] | None = None) -> dict:
     admin = Admin(server, secret)
     rnd = random.Random(seed)
     roster = ensure_teams(admin, teams)
@@ -122,6 +124,13 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
         procs.append((subprocess.Popen(cmd, cwd=ROOT, stdout=f, stderr=subprocess.STDOUT), f, name))
 
     me = roster[0]
+    labels: dict[str, str] = {me["name"]: "DRAGON (tu)"}
+    counters: dict[str, int] = {}
+
+    def label(base: str) -> str:
+        counters[base] = counters.get(base, 0) + 1
+        return f"{base}-{counters[base]}"
+
     ppath = os.path.join(tmp, "me.json")
     params.save(ppath)
     launch([py, "-u", "bot.py", "--server", server, "--api-key", me["key"], "--playing-ticks", str(ticks),
@@ -133,11 +142,26 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
             kind, n = part.split(":")
             plan += [kind.strip()] * int(n)
     cmds = list(opponent_cmds or [])
+    for path in compare or []:                     # rivali Dragon cu parametri dați (comparație directă)
+        nm = os.path.splitext(os.path.basename(path))[0]
+        cmds.insert(0, f"Dragon-{nm}::python bot.py --api-key {{key}} --playing-ticks {{ticks}} "
+                       f"--params \"{os.path.abspath(path)}\" --log-level WARNING")
     k = 0                                         # index în plan (fără sloturile cu comenzi externe)
     for i, t in enumerate(slots):
         if cmds:
-            cmd = cmds.pop(0).format(key=t["key"], ticks=ticks, server=server, python="python")
+            cmd = cmds.pop(0)
+            name_hint = None
+            if "::" in cmd:
+                name_hint, cmd = cmd.split("::", 1)
+            cmd = cmd.format(key=t["key"], ticks=ticks, server=server, python="python")
             parts = shlex.split(cmd.replace("\\", "/"))
+            if not name_hint:
+                path_part = next((x for x in parts if "/" in x), "")
+                comps = [c for c in path_part.split("/") if c and c not in (".", "..")]
+                name_hint = comps[0].capitalize() if comps else "Extern"
+            hint = name_hint.strip()
+            nice = hint if hint.startswith("Dragon-") else f"{hint} (coleg)"
+            labels[t["name"]] = nice if nice not in labels.values() else label(hint)
             # „python” din comandă = același interpretor care rulează arena (evită shim-uri stricate)
             if parts and parts[0].lower() in ("python", "python3", "py", "python.exe"):
                 parts[0] = py
@@ -148,16 +172,22 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
         kind = plan[k] if k < len(plan) else "naive"
         k += 1
         if kind == "dragon":
-            pp = perturbed(params, rnd, rnd.choice(["aggressive", "cheap", "same"]))
-            path = os.path.join(tmp, f"opp{i}.json")
-            pp.save(path)
+            style = rnd.choice(["aggressive", "cheap", "same"])
+            pp = perturbed(params, rnd, style)
+            # parametrii variantei se păstrează lângă log: dacă o variantă câștigă, îi poți folosi
+            path = os.path.join(logdir, f"opp{i:02d}-dragon-{style}.json")
+            labels[t["name"]] = label({"aggressive": "Dragon-agresiv", "cheap": "Dragon-prudent",
+                                       "same": "Dragon-copie"}[style])
+            pp.save(path, {"team": t["name"], "label": labels[t["name"]], "style": style})
             launch([py, "-u", "bot.py", "--server", server, "--api-key", t["key"], "--playing-ticks", str(ticks),
-                    "--params", path, "--log-level", "WARNING"], f"opp{i:02d}-dragon")
+                    "--params", path, "--log-level", "WARNING"], f"opp{i:02d}-dragon-{style}")
         else:
             style = "greedy" if kind == "greedy" else "naive"
+            labels[t["name"]] = label("Lacom" if style == "greedy" else "Naiv")
             launch([py, "-u", "-m", "trainer.naive_bot", "--server", server, "--api-key", t["key"],
                     "--bid-frac", f"{rnd.uniform(0.1, 0.45):.2f}", "--margin", f"{rnd.uniform(1.1, 1.8):.2f}",
                     "--qty", str(rnd.randint(10, 80)), "--style", style], f"opp{i:02d}-{style}")
+    set_display_names(server, roster, labels)
     # așteptăm conectarea tuturor
     deadline = time.time() + 60
     while time.time() < deadline:
@@ -188,8 +218,42 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
         if e.get("teamName") == me["name"]:
             rank, score, cls = i, int(e.get("score") or 0), e.get("classificationStatus")
     best_other = max((int(e.get("score") or 0) for e in rows if e.get("teamName") != me["name"]), default=0)
+    standings = []
+    for i, e in enumerate(rows, 1):
+        tn = e.get("teamName")
+        standings.append({"rank": i, "bot": labels.get(tn, tn), "team": tn,
+                          "score": int(e.get("score") or 0), "classification": e.get("classificationStatus")})
+    with open(os.path.join(logdir, "roster.txt"), "w", encoding="utf-8") as f:
+        f.write(format_standings(standings, scenario, seed))
     return {"rank": rank, "score": score, "classification": cls, "teams": len(rows),
-            "margin_vs_best_other": score - best_other, "game_id": gid}
+            "margin_vs_best_other": score - best_other, "game_id": gid, "standings": standings}
+
+
+def set_display_names(server: str, roster: list[dict], labels: dict[str, str]):
+    """Numele afișate (PUT /teams/me, doar în LOBBY): apar în consola jocului și în clasament."""
+    tag = uuid.uuid4().hex[:6]
+    for i, t in enumerate(roster):                       # 1) nume temporare unice (eliberează vechile nume)
+        try:
+            Client(server, t["key"]).request("PUT", "/teams/me", {"displayName": f"tmp-{tag}-{i}"})
+        except ApiError:
+            pass
+    for t in roster:                                     # 2) numele finale
+        name = labels.get(t["name"])
+        if not name:
+            continue
+        try:
+            Client(server, t["key"]).request("PUT", "/teams/me", {"displayName": name[:40]})
+        except ApiError as e:
+            log.warning("nu am putut seta numele %s pentru %s: %s", name, t["name"], e.message)
+
+
+def format_standings(standings: list[dict], scenario: str = "", seed: int = 0) -> str:
+    out = [f"Clasament (harta {scenario}, seed {seed}):"]
+    for e in standings:
+        mark = "   <== botul tau" if e["bot"].startswith("DRAGON (tu)") else ""
+        cls = f" [{e['classification']}]" if e.get("classification") else ""
+        out.append(f"{e['rank']:3d}. {e['bot']:<22} {e['score']:>10,}  ({e['team']}){cls}{mark}")
+    return "\n".join(out) + "\n"
 
 
 def main():
@@ -207,11 +271,15 @@ def main():
     ap.add_argument("--opponent-cmd", action="append", default=[],
                     help="comandă pentru un adversar extern; {key} {ticks} {server} se înlocuiesc")
     ap.add_argument("--auction-strategy", default=None, choices=[None, "SEQUENTIAL", "ZONE_PARALLEL"])
+    ap.add_argument("--compare", action="append", default=[],
+                    help="adaugă în meci o copie Dragon cu acești parametri (JSON), ca rival direct")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     r = run_arena(Params.load(a.params), a.teams, a.ticks, a.tick_ms, a.round_s, a.map, a.seed, a.opponents,
-                  a.opponent_cmd, a.server, a.secret, a.auction_strategy)
-    print(json.dumps(r, indent=2))
+                  a.opponent_cmd, a.server, a.secret, a.auction_strategy, compare=a.compare)
+    print()
+    print(format_standings(r["standings"], a.map, a.seed))
+    print(json.dumps({k: v for k, v in r.items() if k != "standings"}, indent=2))
 
 
 if __name__ == "__main__":

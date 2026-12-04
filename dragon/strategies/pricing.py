@@ -34,6 +34,7 @@ class PriceDecision:
     p_ss: int        # prețul de echilibru cu stoc suficient
     q_ss: int        # vânzări estimate pe tick la p_ss (ținta aprovizionării)
     reason: str
+    p_sale: int = 0  # prețul care maximizează doar profitul (fără rating) — pentru decizia de a comanda
 
 
 class Pricer:
@@ -107,11 +108,12 @@ class Pricer:
         # preț de echilibru (stoc suficient) — folosit de aprovizionare
         c_repl = ctx.replacement_cost()
         p_ss, q_ss = self.grid(BIG_STOCK, views, c_repl, lam, my_rating)
+        p_sale, _ = self.grid(BIG_STOCK, views, c_repl, 0.0, my_rating)
 
         if not views:
-            return PriceDecision(ctx.shield, stock, 0, stock, p_ss, 0, "fără zone cunoscute")
+            return PriceDecision(ctx.shield, stock, 0, stock, p_ss, 0, "fără zone cunoscute", p_sale)
         if stock <= 0:
-            return PriceDecision(ctx.shield, 0, 0, 0, p_ss, q_ss, "scut: raft gol")
+            return PriceDecision(ctx.shield, 0, 0, 0, p_ss, q_ss, "scut: raft gol", p_sale)
 
         p, sold = self.grid(stock, views, v_unit, lam, my_rating)
         reason = "grid"
@@ -124,4 +126,4 @@ class Pricer:
                 reason = "mpc"
         if ticks_after <= 0:
             reason += "+final"
-        return PriceDecision(p, stock, sold, stock - sold, p_ss, q_ss, reason)
+        return PriceDecision(p, stock, sold, stock - sold, p_ss, q_ss, reason, p_sale)

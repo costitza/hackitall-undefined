@@ -19,6 +19,8 @@ class GameState:
         self.auction_settings: dict = {}
         self.roster: list[str] = []
         self.lobby_connected: set[str] = set()
+        self.rival_cash: dict[str, int] = {}       # soldul fiecărei echipe (din clasamentul public)
+        self.bidders_seen: set[str] = set()        # echipe văzute conducând o rundă (licitează sigur)
         self.leaderboard: list[dict] = []
 
         # Lumea: indexată după id
@@ -54,6 +56,7 @@ class GameState:
         self.current_price: dict[int, int] = {}
 
         self.tick_wall = 0.0                       # momentul local la care a sosit ultimul tick
+        self.wall = time.time                      # ceasul de perete (înlocuit în simulări)
 
     # ------------------------------------------------------------ evenimente
     def on_event(self, name: str, data, recv_ms: float):
@@ -67,6 +70,7 @@ class GameState:
             self.tick = t
             self.phase = data.get("phase") or self.phase
             self.leaderboard = data.get("leaderboard") or []
+            self.apply_leaderboard(self.leaderboard)
             for e in self.leaderboard:
                 if e.get("teamName") == self.team_name:
                     self.balance = int(e["balance"])
@@ -140,6 +144,8 @@ class GameState:
                     self.clock_offset_ms = max(self._offset_samples[-12:])
         if ev.get("status") == "CLOSED":
             self.closed_rounds.add(rid)
+        if ev.get("currentLeader"):
+            self.bidders_seen.add(ev["currentLeader"])
         old = self.rounds.get(rid)
         if old and old.get("status") == "OPEN" and ev.get("status") == "OPEN" \
                 and int(ev.get("currentHighBid") or 0) < int(old.get("currentHighBid") or 0):
@@ -168,6 +174,17 @@ class GameState:
             for pr in s.get("pricing") or []:
                 if pr.get("productCategory") == "PRODUCE":
                     st["visible_price"] = int(pr["price"])
+
+    def apply_leaderboard(self, rows):
+        if isinstance(rows, dict):
+            rows = rows.get("leaderboard") or rows.get("entries") or []
+        for e in rows or []:
+            if not e.get("teamName"):
+                continue
+            if e.get("classificationStatus") == "DSQ":      # descalificații nu mai pot licita
+                self.rival_cash.pop(e["teamName"], None)
+            else:
+                self.rival_cash[e["teamName"]] = int(e.get("balance") or 0)
 
     def apply_map(self, game_map: dict | None):
         data = (game_map or {}).get("data") or {}
@@ -211,7 +228,7 @@ class GameState:
 
     def server_now_ms(self, one_way_ms: float = 0.0) -> float:
         # offset-ul estimat e subestimat cu întârzierea de livrare; o adăugăm înapoi
-        return time.time() * 1000 + self.clock_offset_ms + one_way_ms
+        return self.wall() * 1000 + self.clock_offset_ms + one_way_ms
 
     def min_listed(self) -> int:
         return min((int(s["pricePerUnit"]) for s in self.suppliers), default=1)

@@ -9,11 +9,15 @@ cd dragon
 py -3 bot.py --api-key alpha-key-0000000100000000000000 --playing-ticks 50
 ```
 
-Pe serverul de concurs:
+Pe serverul de concurs, **cu repornire automată** dacă botul cade din orice motiv:
 
 ```powershell
-py -3 bot.py --server https://SERVER --api-key CHEIA --playing-ticks N --loop --log-file dragon.log
+powershell -ExecutionPolicy Bypass -File .\concurs.ps1 -Server https://SERVER -ApiKey CHEIA -PlayingTicks 500
+# cu parametrii de la antrenament:  ... -Params best_params.json
 ```
+
+Varianta fără repornire automată:
+`py -3 bot.py --server https://SERVER --api-key CHEIA --playing-ticks 500 --loop --log-file dragon.log`
 
 ---
 
@@ -71,6 +75,7 @@ dragon/
 │   ├── engine.py          # replica Python a motorului serverului
 │   ├── maps.py            # harta Default + generator de hărți + arhive .zip pentru server
 │   ├── offline.py         # meci complet fără server (rapid), contra adversari scriptați
+│   ├── auction_sim.py     # simulator de licitație în formatul de concurs (40 magazine, 20 echipe, 2/echipă)
 │   └── mock_server.py     # server HTTP+SSE fals, pentru test cap-coadă fără Java
 ├── trainer/               # NU se folosește la concurs — Bot 4 „Antrenorul”
 │   ├── arena.py           # meciuri automate pe serverul local (Java)
@@ -79,6 +84,8 @@ dragon/
 ├── tests/
 │   ├── test_model.py      # formulele, verificate pe exemplele din GAME_MANUAL.md
 │   └── test_auction.py    # evaluarea magazinelor, momentul ofertelor, licitarea după concurență
+├── concurs.ps1            # pornirea pe concurs, cu repornire automată dacă botul cade
+├── antrenament.ps1        # antrenamentul complet în 4 etape (simulatoare → arenă → validare)
 ├── run.ps1                # pornește botul (scurtătură)
 └── meci_local.ps1         # pornește un meci în arenă (scurtătură)
 ```
@@ -180,23 +187,48 @@ Verificate pe exemplele din manual: ratingurile 3,013889 / 2,981778 ies identic.
 ### `strategies/auction.py` — Bot 3 „Sniper-ul de Licitații”
 **Valoarea unui magazin** = profitul estimat pe tot jocul:
 `Σ zone (populație / nr. estimat de magazine deținute în zonă) × 1,5 × profit pe unitate de cerere × tick-uri × eficiență`.
-Magazinele care deservesc 2 zone valorează cel mai mult. Raftul contează doar dacă e mai mic decât vânzările.
+Serverul nu trimite harta completă, așa că botul află zonele unui magazin abia când îi vine runda. Pentru
+magazinele încă nelicitate presupune că se împart egal între zone, deci nu supraevaluează magazinele din
+zone aglomerate.
 
-**Plafonul** pentru o rundă = minimul dintre:
-- valoare × încredere (mai mare pentru magazinele din topul celor rămase);
-- bugetul total pentru magazine (65% din cash-ul de start), din care cel mult 60% pe primul, dacă mai avem loc;
-- cash − rezerva pentru marfă (un ciclu de contracte pe fiecare magazin).
+**Prețul pieței se învață pe parcurs:** după fiecare rundă închisă, botul vede la cât s-a vândut magazinul
+și calculează raportul preț/valoare. Rundele recente contează mai mult, pentru că spre final echipele se
+umplu și prețurile scad. Înainte de prima rundă folosește o estimare a priori (18% din valoare).
 
-**Cât de disputate sunt magazinele:** compară locurile libere ale echipelor conectate cu rundele rămase.
-- *Puțini cumpărători* (ex. 4 echipe, 24 de magazine): ultima ofertă e mică (~12% din plafon) și botul
-  licitează doar pe magazinele din topul celor rămase, pentru că vor mai veni altele, ieftine.
-- *Mulți cumpărători* (ex. 20 de echipe): ultima ofertă ajunge la ~85% din plafon.
-- *Mod disperat:* fără niciun magazin când se termină rundele, încrederea trece peste 1. DNQ te pune sub
-  toate echipele în clasamentul general.
+**Oprire optimă:** botul compară magazinul curent cu ce ar obține dacă ar aștepta.
+- Profitul net al unui magazin = valoare − prețul de piață.
+- Dacă sare runda, mai are de umplut aceleași locuri din magazinele rămase. Câștigă doar o parte din
+  rundele încercate (`p_win`), deci se așteaptă să ajungă cam la al `ceil(locuri / p_win)`-lea cel mai bun
+  profit rămas.
+- Pe magazinul curent plătește cel mult **valoare − acel profit de rezervă**. Sare peste magazinele slabe
+  cât mai sunt multe bune, iar spre final, când nu mai are ce aștepta, devine singur agresiv.
 
-**Momentul ofertei:** o ofertă „devreme” (~1,8 s înainte de final) și una finală calculată din latența
-măsurată (RTT p90 + marjă), deci ajunge înainte de termen. Botul respectă cooldown-ul de 500 ms și
-`Retry-After`, iar în ZONE_PARALLEL eșalonează ofertele între rundele deschise simultan.
+**Oferta** = prețul de piață estimat × (1 + `overbid`), limitată de plafonul de mai sus, de bugetul pentru
+magazine și de rezerva de cash pentru marfă. Botul trimite o ofertă „devreme” și una finală, în ultimele
+~160 ms + latența măsurată (RTT p90 + marjă). Respectă cooldown-ul de 500 ms, `Retry-After` și
+ZONE_PARALLEL.
+
+**Cash-ul rivalilor:** în timpul licitației botul citește clasamentul public (`GET /leaderboard`, la ~1 s
+și după fiecare rundă închisă), cu soldul fiecărei echipe. Serverul refuză orice ofertă peste soldul
+echipei, deci cel mai mare sold dintre rivalii care **mai au loc liber** e un prag peste care nu poate trece
+nimeni. Botul nu oferă niciodată mai mult de (prag + 1), iar atunci câștigul e garantat. Nu se iau în calcul
+echipele cu 2 magazine, cele descalificate și cele absente din lobby care n-au licitat nimic.
+
+**Mod „umplere”:** când mai are locuri libere și rămân puține runde (≤ locuri + 4), botul nu mai așteaptă
+magazine mai bune. Oferă măcar 90% din plafon sau direct (prag + 1), dacă își permite câștigul garantat.
+La 500 de tick-uri orice magazin aduce mult mai mult decât costă, deci un loc gol e cea mai mare pierdere.
+
+**Anti-DNQ:** dacă în ultimele 3 runde nu are niciun magazin, licitează cât e nevoie. DNQ te pune sub
+toate echipele în clasamentul general.
+
+**Memorie între runde:** la începutul jocului botul salvează în `dragon_memory.json` cât a plătit piața pe
+magazine (raportat la valoare). În runda următoare, pe același server și în aceeași zi, pornește de la
+media dintre estimarea implicită și ce a văzut (`memory_weight` = 0,5). Testele de acasă nu influențează
+concursul, pentru că memoria se aplică doar pe același server.
+
+**Rezultat pe simulatorul de licitație** (40 de magazine, 20 de echipe, maxim 2 pe echipă, 4 amestecuri de
+rivali, pe simulări nevăzute la antrenament): profitul net din licitație a crescut de la ~41k la ~67k pe
+meci, iar locul mediu în licitație a urcat de la ~11 la ~6 din 20, fără niciun DNQ.
 
 ### `strategies/pricing.py` — Bot 1 „Dinamicul”
 Pentru fiecare magazin, la fiecare tick, încearcă **toate prețurile întregi de la 1 la scut** și simulează
@@ -223,8 +255,10 @@ din scenariul cu cea mai mare valoare finală. Ajută la goluri de livrare, fina
 dintre rating acum și bani acum.
 
 ### `strategies/supply.py` — Bot 2 „Rechinul de Supply”
-- **Cantitatea:** vânzările estimate la prețul de echilibru × (1 + buffer 12%) − stocul care rămâne
+- **Cantitatea:** vânzările estimate la prețul de echilibru × (1 + buffer) − stocul care rămâne
   − ce livrează deja contractele existente. Plafonată la raft (ce depășește raftul se aruncă, deși e plătit).
+  Buffer-ul crește odată cu marja, după modelul „newsvendor”: când o vânzare pierdută costă mult (marjă
+  mare, plus penalizarea de rating), merită mai mult stoc de siguranță.
 - **Livrări fără pauze:** un contract semnat după tick-ul N livrează la N+2…endTick. Botul acoperă golul de
   la N+2, deci contractul nou începe exact când se termină cel vechi.
 - **Furnizorul:** cel mai mic cost pe unitate livrată, cu capacitate liberă. Evită să pună toate comenzile
@@ -255,6 +289,12 @@ Din evenimentul public `zone-stats` (ratingul fiecărui magazin, la fiecare tick
   expirări → cumpărături → rating → scor.
 - `offline.py`: meci întreg fără server, Dragon contra boți scriptați („naivi” și „agresivi”). Durează
   câteva secunde.
+- `auction_sim.py`: simulator de licitație cu ceas simulat și regulile exacte ale serverului (cooldown,
+  starea publicată la 250 ms, termen strict, câștigătorul plătește oferta lui). Botul nostru (codul real)
+  licitează contra a 5 stiluri de rivali: `cockson` (ultimele 2,5 s, +5%), `jumper` (o ofertă mare la
+  final), `early` (o ofertă la început), `naive` (30% din cash) și copii `dragon`. Măsoară profitul net din
+  licitație al fiecărei echipe (valoarea reală a magazinelor − prețul plătit) și DNQ-urile.
+  `py -3 -m sim.auction_sim --seeds 20 --vary-mix`
 - `mock_server.py`: server HTTP+SSE care imită API-ul real (licitație cu termene reale, tick-uri,
   evenimente). Testează botul cap-coadă prin rețea, fără Java.
 - `maps.py`: harta Default, generatorul de hărți (`scarcity`, `crowded`, `sparse`, `rich`, `random`) și
@@ -274,17 +314,23 @@ Toți parametrii reglabili sunt în clasa `Params`, grupați pe strategii. Cei m
 
 | Parametru | Implicit | Ce face |
 |---|---|---|
-| `bid_conf` / `bid_conf_top` | 0,55 / 0,80 | Ce fracție din valoarea magazinului acceptăm să plătim (magazine obișnuite / din top). |
-| `max_store_spend_frac` | 0,65 | Plafonul total pentru magazine, din cash-ul de start. |
-| `snipe_final_frac` / `cheap_final_frac` | 0,85 / 0,12 | Ultima ofertă (× plafon) la concurență mare / mică. |
-| `scarcity_lo` / `scarcity_hi` | 0,6 / 1,2 | Pragurile dintre „belșug” și „criză” de magazine. |
-| `cheap_selectivity` | 0,4 | În belșug, licităm doar pe magazinele din topul ăsta al celor rămase. |
-| `desperate_conf` / `desperate_rounds` | 1,4 / 4 | Modul anti-DNQ. |
-| `snipe_early_ms` / `snipe_final_ms` | 1800 / 280 | Când se trimit ofertele, înainte de termen. |
-| `rating_weight` | 1,0 | Cât contează ratingul în alegerea prețului. |
+| `price_ratio_prior` | 0,18 | Prețul pieței presupus (× valoarea) înainte de prima rundă închisă. |
+| `ratio_decay` | 0,56 | Cât contează o rundă închisă mai veche față de una mai nouă. |
+| `p_win` | 0,28 | Probabilitatea estimată să câștigăm o rundă încercată (regula de oprire). |
+| `overbid` | 0,47 | Oferta finală = prețul de piață estimat × (1 + atât). |
+| `max_value_frac` | 0,95 | Nu plătim peste atât din valoarea estimată (în afara modului anti-DNQ). |
+| `value_efficiency` | 0,55 | Cât din profitul teoretic al unui magazin luăm în calcul la licitație. |
+| `max_store_spend_frac` | 0,79 | Plafonul total pentru magazine, din cash-ul de start. |
+| `desperate_conf` / `desperate_rounds` | 1,1 / 3 | Modul anti-DNQ. |
+| `fill_rounds` / `fill_target_frac` | 4 / 0,9 | Modul „umplere”: când rămân puține runde și mai avem locuri libere. |
+| `memory_weight` | 0,5 | Cât contează prețul pieței văzut în runda trecută. |
+| `snipe_early_ms` / `snipe_final_ms` | 1800 / 160 | Când se trimit ofertele, înainte de termen (plus latența măsurată). |
+| `rating_weight` | 1,13 | Cât contează ratingul în alegerea prețului. |
+| `rating_horizon` | 80 | Pe câte tick-uri înainte se socotește câștigul dintr-un rating mai bun (într-un joc lung, nu pe tot jocul). |
+| `contract_ticks_pref` | 20 | Durata dorită a contractelor (≤ limita serverului de 10% din joc). Dacă banii nu ajung, contractul se scurtează (până la `min_contract_ticks` = 3) înainte să se taie din cantitate. |
 | `mpc_enabled` / `mpc_horizon` | da / 5 | Simularea înainte. |
-| `supply_buffer` | 0,12 | Cât comandăm peste vânzările estimate. |
-| `base_premium` / `first_wave_premium` / `premium_max` | 1 / 2 / 4 | Supralicitarea la furnizori. |
+| `supply_buffer` / `buffer_ref_margin` | 0,20 / 1,2 | Cât comandăm peste vânzările estimate, crescut sau scăzut după marjă. |
+| `base_premium` / `first_wave_premium` / `premium_max` | 1 / 2 / 6 | Supralicitarea la furnizori. |
 | `order_margin_min` | 1,08 | Comandăm doar dacă prețul acoperă costul × atât. |
 
 Se pot suprascrie dintr-un fișier JSON: `py -3 bot.py ... --params best_params.json`. Câmpurile lipsă din
@@ -295,10 +341,11 @@ JSON rămân la valorile implicite.
 ## 6. Testare
 
 ```powershell
-py -3 -m unittest discover -s tests -t .                 # 11 teste: formule, licitație, meci complet
+py -3 -m unittest discover -s tests -t .                 # 14 teste: formule, licitație, cash rivali, meci complet
 py -3 -m sim.offline --ticks 50 --seed 1                  # meci offline contra boți scriptați
 py -3 -m sim.offline --dragons 3 --naive 4 --aggressive 4 # mai mulți Dragon unul contra altuia
 py -3 -m sim.offline --map scarcity --verbose             # altă hartă, cu log detaliat
+py -3 -m sim.auction_sim --seeds 20 --vary-mix            # licitația în formatul de concurs
 ```
 
 Test cap-coadă prin rețea, fără Java (în 2 terminale):
@@ -309,6 +356,15 @@ py -3 bot.py --server http://127.0.0.1:8090 --api-key x --playing-ticks 30
 ```
 
 ---
+
+## 6b. Robustețe și analiză
+
+- **Repornire automată** (`concurs.ps1`): dacă procesul botului se oprește, e pornit din nou în ~2 s.
+  La pornire își reface starea din server: magazine, contracte, ratinguri, prețuri. Testat: botul oprit la
+  tick-ul 13 și repornit a continuat meciul și l-a câștigat.
+- **Log CSV** (`--csv fișier.csv`, activ implicit în `concurs.ps1` ca `dragon_ticks.csv`): un rând pe tick
+  și magazin, cu preț, stoc, vânzări estimate, ținta de marfă, rating, media de preț a zonei estimată, cash
+  și scor. Se deschide în Excel ca să vezi exact unde a pierdut sau câștigat botul.
 
 ## 7. Meciuri pe serverul local și comparație cu alți boți
 
@@ -332,7 +388,7 @@ py -3 -m trainer.arena --teams 20 --ticks 50 --tick-ms 500 --round-s 2 --map def
 - Fiecare `--opponent-cmd` ocupă un loc. `{key}`, `{ticks}` și `{server}` se înlocuiesc automat.
   `python` din comandă devine interpretorul care rulează arena. Scrie căile cu `/`.
 - `--opponents` umple restul locurilor: `dragon` = variante Dragon (agresive / prudente), `naive`, `greedy`.
-- `--map default|scarcity|crowded|sparse|rich|random`, `--seed N`, `--auction-strategy ZONE_PARALLEL`.
+- `--map default|contest|scarcity|crowded|sparse|rich|random` (`contest` = 40 de magazine, ca la concurs), `--seed N`, `--auction-strategy ZONE_PARALLEL`.
 - La final afișează JSON-ul cu `rank`, `score` și `margin_vs_best_other` (diferența față de cel mai bun
   adversar). Log-urile fiecărui bot sunt în `trainer/logs/` (`me.log` = Dragon).
 - Scurtătură: `.\meci_local.ps1 -Teams 20 -Map scarcity`.
@@ -352,24 +408,67 @@ ce magazine primește fiecare, coada la furnizori. Compară pe mai multe meciuri
 
 ## 8. Antrenorul
 
+### Antrenamentul complet (recomandat): `antrenament.ps1`
+
 ```powershell
-py -3 -m pip install optuna                                        # opțional
-py -3 -m trainer.optimize --mode offline --trials 200 --out best_params.json
-py -3 -m trainer.optimize --mode arena --trials 30 --seeds 2 --vary-maps --start best_params.json --out best_params.json
-py -3 bot.py --api-key ... --params best_params.json
+cd dragon
+powershell -ExecutionPolicy Bypass -File .\antrenament.ps1              # toate cele 4 etape
+powershell -ExecutionPolicy Bypass -File .\antrenament.ps1 -Etape 1,2   # doar simulatoarele (fără server)
+powershell -ExecutionPolicy Bypass -File .\antrenament.ps1 -Etape 3,4   # doar pe serverul local
 ```
 
-- **offline:** meciuri pe simulator (câteva secunde fiecare). Reglează prețurile, marfa și MPC-ul.
-  Licitația nu e simulată offline.
-- **arena:** meciuri reale pe serverul local (~1–2 minute fiecare), deci reglează și licitația.
-  Un DNQ e penalizat cu −100.000.
-- Fără Optuna se folosește o căutare aleatoare în jurul celor mai buni parametri găsiți până atunci.
-- `best_params.json` se scrie doar când găsește un scor mai bun decât parametrii de pornire.
+Antrenamentul rulează pe **condițiile de concurs**: ~500 de tick-uri, runde de licitație de 10 s,
+40 de magazine, maxim 2 pe echipă, ~20 de echipe (`-Ticks`, `-RundaConcurs` le schimbă).
 
-Adversarii offline sunt scriptați, deci parametrii găsiți doar offline se pot potrivi prea bine pe ei.
-Validează-i în arenă.
+| Etapa | Ce reglează | Unde | Durată | Rezultat |
+|---|---|---|---|---|
+| 1. Licitația | toți parametrii de licitație | simulatorul de licitație (40 magazine, 20 echipe, 4 amestecuri de rivali) | ~35–45 min | `etapa1_licitatie.json` |
+| 2. Jocul | prețuri, rating, durata contractelor, buffer, MPC | simulatorul offline, meciuri de 500 de tick-uri | ~40–50 min | `etapa2_joc.json` |
+| 3. Arena | licitația + supralicitarea la furnizori, fin | serverul real, 20 de echipe (Cockson, Benjamin, variante Dragon, boți simpli), harta `contest`, runde de 3 s ca să meargă mai repede | ~45–60 min | `best_params.json` |
+| 4. Validarea | — | 4 meciuri reale cu runde de 10 s, în care joacă și `DRAGON (tu)` cu `best_params.json`, și `Dragon-implicit` | ~45 min | `validare.txt` |
 
----
+- Fiecare etapă pornește din rezultatul celei dinainte (`--start`). Fișierul de ieșire se scrie mereu,
+  chiar dacă etapa nu găsește nimic mai bun.
+- Scriptul instalează Optuna dacă lipsește (căutare mai inteligentă). Fără el folosește căutarea aleatoare.
+- **Obiectiv robust:** nota unei încercări = media scorurilor − 0,3 × abaterea lor (`--risk`). Antrenorul
+  preferă setări bune constant, nu setări care uneori câștigă mult și alteori pierd mult, pentru că
+  clasamentul adună scorurile din 3 runde.
+- În arenă joacă automat **cele mai noi versiuni ale colegilor**: `Cockson/v2` și `benjamin/version4`
+  (sau cele vechi, dacă cele noi lipsesc). Ele doar sunt pornite ca adversari, nu sunt modificate.
+- Etapele 3–4 cer serverul local pornit. Poți opri oricând cu Ctrl+C: cel mai bun rezultat găsit e deja salvat.
+- La final, dacă în `validare.txt` `DRAGON (tu)` iese constant peste `Dragon-implicit`, folosește
+  `py -3 bot.py ... --params best_params.json`. Dacă nu, rămâi la valorile din `config.py`.
+
+### Etapele, manual
+
+```powershell
+py -3 -m trainer.optimize --mode auction --trials 150 --seeds 16 --out etapa1_licitatie.json
+py -3 -m trainer.optimize --mode offline --trials 100 --seeds 8 --start etapa1_licitatie.json --out etapa2_joc.json
+py -3 -m trainer.optimize --mode arena --trials 15 --seeds 2 --teams 20 --vary-maps --start etapa2_joc.json --out best_params.json `
+   --opponent-cmd "python ../Cockson/pybot/bot.py --api-key {key} --playing-ticks {ticks}" `
+   --opponent-cmd "python ../benjamin/version1/main.py --api-key {key}"
+```
+
+- **auction:** simulatorul de licitație în formatul de concurs (câteva secunde pe evaluare). Alternează
+  4 amestecuri de rivali, ca să nu se potrivească pe un singur stil. Valorile implicite din `config.py`
+  vin de aici.
+- **offline:** meciuri pe simulator (câteva secunde fiecare). Reglează prețurile, marfa și MPC-ul. Nu
+  atinge supralicitarea la furnizori, pentru că adversarii scriptați nu concurează pe marfă.
+- **arena:** meciuri reale pe serverul local (~2–3 minute fiecare), inclusiv cu boții colegilor
+  (`--opponent-cmd`). Reglează și licitația, și supralicitarea. Un DNQ e penalizat cu −100.000.
+  Hărți: `--map contest` (implicit) sau `--vary-maps`.
+
+### Comparație directă între două seturi de parametri
+
+```powershell
+py -3 -m trainer.arena --teams 20 --map contest --params best_params.json --compare implicit.json
+```
+
+`--compare fișier.json` adaugă în același meci o copie Dragon cu acei parametri (`Dragon-<nume fișier>`).
+Ambele joacă pe aceeași hartă, contra acelorași adversari, deci comparația e cinstită.
+
+Adversarii din simulatoare sunt presupuneri, așa că parametrii găsiți doar acolo se pot potrivi prea bine
+pe ei. De aceea etapele 3–4 se fac pe serverul real.
 
 ## 9. Opțiunile din linia de comandă
 
@@ -377,20 +476,23 @@ Validează-i în arenă.
 |---|---|---|
 | `--server` | `http://localhost:8080` | Adresa serverului. |
 | `--api-key` | (obligatoriu) | Cheia echipei. |
-| `--playing-ticks` | 0 = dedus | **Durata jocului în tick-uri.** Dă-o mereu: finalul depinde de ea. |
+| `--playing-ticks` | 500 | **Durata jocului în tick-uri** (concurs ~500). Pentru meciurile locale de test dă valoarea lor (ex. 50). |
 | `--params` | — | Fișier JSON cu parametri (de la antrenor). |
 | `--loop` | oprit | După FINISHED așteaptă jocul următor (cele 3 runde). |
 | `--no-mpc` | — | Dezactivează simularea înainte. |
 | `--log-level` / `--log-file` | INFO / — | Nivelul de detaliu / salvarea log-ului într-un fișier. |
+| `--memory` | `dragon_memory.json` | Fișierul de memorie între runde (`--memory ""` îl dezactivează). |
+| `--csv` | — | Log CSV de analiză (un rând pe tick și magazin). |
 | `--elasticity-k`, `--demand-per-customer`, `--fulfillment-target`, `--fulfillment-reward`, `--stockout-penalty`, `--rating-delta-scale`, `--cancel-penalty-pct`, `--max-contract-fraction` | valorile serverului | Doar dacă organizatorii schimbă setările jocului. |
 
 ---
 
 ## 10. Checklist pentru concurs
 
-1. `--server` și `--api-key` de la organizatori, `--playing-ticks` = durata anunțată a rundei.
-2. Pornește botul **în LOBBY**, înainte de licitație, cu `--loop --log-file dragon.log`, ca să rămână
-   pornit pentru toate cele 3 runde.
+1. `--server` și `--api-key` de la organizatori, `--playing-ticks` = durata anunțată a rundei
+   (~500 de tick-uri). De ea depind valoarea magazinelor la licitație, durata contractelor și finalul.
+2. Pornește botul **în LOBBY**, înainte de licitație, cu `concurs.ps1`: are `--loop`, deci rămâne pornit
+   pentru toate cele 3 runde, și repornire automată dacă procesul cade.
 3. Dacă organizatorii anunță alte setări (k, cerere/client, rating, penalizare, fracția de durată a
    contractelor), dă-le prin flag-urile din secțiunea 9.
 4. Urmărește linia `t=…` din log: preț, stoc, vânzări estimate, ținta de marfă, rating și durata deciziei.

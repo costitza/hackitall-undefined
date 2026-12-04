@@ -225,9 +225,10 @@ def make_handler(g: Game):
             self.end_headers()
             with g.lock:
                 g.subs.append(q)
-                q.put(("tick", g.w.ev_tick()))
-                if g.open_round:
-                    pass
+                q.put(("tick", g.w.ev_tick()))             # instantaneul de la conectare, ca serverul real
+                if g.w.phase in ("PLAYING", "FINISHED"):
+                    q.put(("market", g.w.ev_market(ME)))
+                    q.put(("contracts", g.w.ev_contracts(ME)))
             try:
                 while not g.done.is_set():
                     try:

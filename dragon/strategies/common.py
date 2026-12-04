@@ -41,9 +41,14 @@ class Ctx:
         return 50
 
     def cap_duration(self) -> int:
+        """Limita serverului pentru durata unui contract."""
         if self.max_dur:
             return self.max_dur
         return M.max_contract_duration(self.T, self.gp.max_contract_fraction)
+
+    def contract_duration(self) -> int:
+        """Durata pe care o folosim: limita serverului, dar nu peste durata preferată (flexibilitate, cash)."""
+        return max(2, min(self.cap_duration(), self.p.contract_ticks_pref))
 
     @property
     def avg_cost(self) -> float:
@@ -64,7 +69,7 @@ class Ctx:
         """Cost efectiv pe unitate livrată de la cel mai ieftin furnizor (+ supralicitare)."""
         tick = self.s.tick if tick is None else tick
         offer = self.s.min_listed() + self.p.base_premium
-        cap = self.cap_duration()
+        cap = self.contract_duration()
         d = M.best_duration(tick, self.T, cap) or cap
         c = M.unit_cost(offer, tick, d, self.T, self.gp.cancel_penalty_pct)
         if c == float("inf"):
@@ -129,10 +134,12 @@ class Ctx:
         """
         if ticks_after <= 0:
             return 0.0
+        # orizont limitat: rivalii reacționează, ratingul are plafon și efectul lui scade în timp
+        ticks_after = min(ticks_after, self.p.rating_horizon)
         mpp = self.money_per_pool_unit(cost)
         extra = 0.0
         for v in views:
-            if v.sum_rating <= 0:
+            if v.sum_rating <= 0 or v.my_rating >= self.gp.max_rating - 1e-6:
                 continue
             extra += v.pop * self.gp.demand_per_customer * (v.sum_rating - v.my_rating) / (v.sum_rating ** 2)
         return extra * mpp * ticks_after * self.p.rating_weight
