@@ -80,12 +80,22 @@ class BeamTradingStrategy:
                 if end_tick <= self.world.tick + 1 or (self.world.tick - submitted_tick) >= 1:
                     if self.api.cancel_contract(cid):
                         self.cancelled_ids.add(cid)
+                        rem_ticks = max(0, end_tick - max(self.world.tick, submitted_tick))
+                        c_qty = int(c.get("quantityPerTick") or c.get("qtyPerTick") or 0)
+                        c_price = int(c.get("offeredPrice") or c.get("pricePerUnit") or 0)
+                        if c_qty > 0 and c_price > 0 and rem_ticks > 0:
+                            refund_pct = max(0.0, 1.0 - self.world.cancel_penalty_percent / 100.0)
+                            self.world.balance += int(round(c_qty * c_price * rem_ticks * refund_pct))
                         sup_id = c.get("supplierId")
                         if sup_id is not None:
                             sid_int = int(sup_id)
                             self.congested_until[sid_int] = self.world.tick + 4
                             self.supplier_bump[sid_int] = min(3, self.supplier_bump.get(sid_int, 0) + 1)
                         self.world.contracts.pop(cid, None)
+                        self._optimistic_contracts = [
+                            oc for oc in self._optimistic_contracts
+                            if not (oc[0] == c.get("storeId") and oc[1] == c_qty and oc[4] == end_tick)
+                        ]
                         log.info(f"[TICK {self.world.tick}] Cancelled stuck QUEUED contract {cid}")
 
         ticks_left = max(0, self.world.playing_ticks - self.world.tick)
@@ -348,8 +358,9 @@ class BeamTradingStrategy:
         if p_plan >= params.reservation_price:
             p_plan = int(round((params.reservation_price + est_unit_cost) * 0.5))
         base_willing = round(max_dem * max(0.0, 1.0 - (p_plan / params.reservation_price)))
-        # Keep a 20% buffer above base demand to prevent stockouts between contracts.
-        target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * 1.20))))
+        # Keep a 20% buffer above base demand (35% when recovering from low/zero stock).
+        buf = 1.35 if state.inventory < base_willing * 0.25 else 1.20
+        target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * buf))))
 
         next_deliv = sum(
             c.qty_per_tick for c in state.contracts if c.status == "ACTIVE" and c.end_tick >= state.tick + 1
@@ -367,8 +378,18 @@ class BeamTradingStrategy:
             return 0
 
         affordable_max = int(state.cash // max(1, (sup_price + 1) * dur))
-        shelf_limit = max(0, int(state.shelf_capacity * 0.92) - stock_next - pipeline_t2)
-        return max(0, min(needed, affordable_max, shelf_limit))
+        shelf_fill = 0.98 if state.inventory <= state.shelf_capacity * 0.05 else 0.92
+        shelf_limit = max(0, int(state.shelf_capacity * shelf_fill) - stock_next - pipeline_t2)
+        qty = max(0, min(needed, affordable_max, shelf_limit))
+        if ticks_left <= 2 * dur:
+            future_deliv = sum(
+                c.qty_per_tick * max(0, min(c.end_tick, state.tick + ticks_left) - (state.tick + 1))
+                for c in state.contracts
+                if c.status in ("ACTIVE", "QUEUED") and c.end_tick >= state.tick + 2
+            )
+            max_sellable = max(0, int(base_willing * max(0, ticks_left - 1) - future_deliv - leftover))
+            qty = min(qty, max_sellable)
+        return qty
 
     def _beam_search_price(
         self,
@@ -411,6 +432,21 @@ class BeamTradingStrategy:
             next_beam: List[Tuple[float, SimStoreState, int | None]] = []
             for _, st, fp in beam:
                 prices = self._candidate_prices(st, zones, params)
+                if depth == 0 and len(prices) > 1:
+                    # Evaluate coarse candidates first, then refine +-3 around the top depth-0 price.
+                    coarse: List[Tuple[float, SimStoreState, int]] = []
+                    for p in prices:
+                        nxt = simulate_store_tick(st, zones, p, params)
+                        nw = store_net_worth(nxt, eval_params)
+                        rem_after = max(0, ticks_left - 1)
+                        score = nw + (nxt.rating - initial.rating) * rem_after * rating_per_tick_val
+                        coarse.append((score, nxt, p))
+                    coarse.sort(key=lambda x: x[0], reverse=True)
+                    best_p0 = coarse[0][2]
+                    min_p = prices[0]
+                    max_p = prices[-1]
+                    refined = set(prices) | set(range(max(min_p, best_p0 - 3), min(max_p, best_p0 + 4)))
+                    prices = sorted(refined)
                 for p in prices:
                     nxt = simulate_store_tick(st, zones, p, params)
                     nw = store_net_worth(nxt, eval_params)
@@ -431,25 +467,48 @@ class BeamTradingStrategy:
 
     def _order_supply(self, store_id: int, qty: int, duration: int):
         remaining_qty = qty
-        for sup in sorted(self.world.suppliers, key=lambda s: s["pricePerUnit"]):
-            if remaining_qty <= 0:
-                break
-            if self.congested_until.get(sup["id"], 0) > self.world.tick:
+        queued_mine: dict[int, int] = {}
+        for c in self.world.contracts.values():
+            if c.get("status") == "QUEUED" and int(c.get("contractId") or 0) not in self.cancelled_ids:
+                sid_sup = c.get("supplierId")
+                if sid_sup is not None:
+                    queued_mine[int(sid_sup)] = queued_mine.get(int(sid_sup), 0) + int(
+                        c.get("quantityPerTick") or c.get("qtyPerTick") or 0
+                    )
+
+        candidates = []
+        for sup in self.world.suppliers:
+            sup_id = sup["id"]
+            if self.congested_until.get(sup_id, 0) > self.world.tick:
                 continue
-            free_cap = sup["capacityPerTick"] - sup.get("usedCapacity", 0)
+            free_cap = (
+                sup["capacityPerTick"]
+                - sup.get("usedCapacity", 0)
+                - sup.get("queuedQuantity", 0)
+            )
             if free_cap <= 0:
                 continue
-
-            order_qty = min(remaining_qty, free_cap)
             cap_ratio = free_cap / max(1, sup["capacityPerTick"])
-            # Offer +2 at tick <= 1 on cheapest supplier to beat +1 crowd, +1 otherwise.
             bump = 0
             if sup["pricePerUnit"] <= self.world.lowest_supplier_price:
-                bump = 2 if self.world.tick <= 1 else 1
-            elif cap_ratio < 0.4:
+                bump = 2 if (self.world.tick <= 1 or cap_ratio < 0.6) else 1
+            elif sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1 and cap_ratio < 0.75:
                 bump = 1
-            bump = min(3, max(bump, self.supplier_bump.get(sup["id"], 0)))
+            elif cap_ratio < 0.4:
+                bump = 2
+            elif cap_ratio < 0.65:
+                bump = 1
+            bump = min(3, max(bump, self.supplier_bump.get(sup_id, 0)))
             offer_price = sup["pricePerUnit"] + bump
+            mine_q = queued_mine.get(sup_id, 0)
+            spread_risk = 1.0 + 0.15 * mine_q / max(1.0, free_cap + mine_q)
+            candidates.append((offer_price * spread_risk, offer_price, -free_cap, sup, free_cap))
+
+        candidates.sort(key=lambda item: (item[0], item[2]))
+        for _, offer_price, _, sup, free_cap in candidates:
+            if remaining_qty <= 0:
+                break
+            order_qty = min(remaining_qty, free_cap)
             dur = duration
             cost = order_qty * offer_price * dur
 

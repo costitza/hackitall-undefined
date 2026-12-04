@@ -123,20 +123,43 @@ class AuctionStrategy:
                 continue
 
             ends_ms = int(auc.get("endsAtEpochMs") or 0)
-            if ends_ms > 0 and round_dur_s > 4:
+            if ends_ms > 0 and round_dur_s > 2:
                 ms_left = ends_ms - now_ms
-                window = min(3500, (round_dur_s * 1000) // 2)
+                window = min(3500, (round_dur_s * 1000) // 2) if round_dur_s > 4 else 1500
                 if ms_left > window or ms_left < 150:
                     continue
 
             npv = self._estimate_store_npv(auc)
-            unowned_count = sum(1 for st in self.world.stores.values() if not st.get("owner"))
+            sid_auc = self._resolve_store_id(auc)
+            if sid_auc and sid_auc in self.world.stores and auc.get("zoneNames"):
+                if not self.world.stores[sid_auc].get("zoneNames"):
+                    self.world.stores[sid_auc]["zoneNames"] = list(auc["zoneNames"])
+            unowned_stores = [st for st in self.world.stores.values() if not st.get("owner")]
+            unowned_count = len(unowned_stores)
             shelf_cap = int(auc.get("shelfCapacity", 200))
 
-            # Early in the auction (many stores left), skip low-population / small-shelf stores
-            # even for the 1st slot so we don't settle for weak zones like Aloe Refuge (220 pop).
+            # Early in the auction (many stores left), focus on top-tier / multi-zone hubs.
             if unowned_count > max(6, slots_left * 4):
-                if npv < 110_000 and shelf_cap < 320:
+                rem_npvs = sorted(
+                    (
+                        self._estimate_store_npv(
+                            {
+                                "storeId": st.get("id"),
+                                "storeName": st.get("name"),
+                                "shelfCapacity": st.get("shelfCapacity", 200),
+                                "zoneNames": st.get("zoneNames"),
+                            }
+                        )
+                        for st in unowned_stores
+                    ),
+                    reverse=True,
+                )
+                if rem_npvs:
+                    frac = 0.32 if unowned_count > max(8, slots_left * 5) else 0.45
+                    k_idx = min(len(rem_npvs) - 1, max(slots_left, int(len(rem_npvs) * frac)) - 1)
+                    if npv < rem_npvs[k_idx] - 1e-6:
+                        continue
+                if npv < 110_000:
                     continue
             if (len(owned) + leading_open >= 1) and unowned_count > max(4, slots_left * 3):
                 if npv < 120_000 and shelf_cap < 350:
@@ -145,16 +168,19 @@ class AuctionStrategy:
             desperate = (len(owned) + leading_open == 0) and (
                 unowned_count <= 4 or (len(self.world.open_auctions) <= 2 and unowned_count <= 6)
             )
-            fair_cap = int(npv * (0.95 if desperate else 0.60))
+            fair_cap = int(npv * (0.95 if desperate else 0.50))
             max_bid = min(bid_budget // slots_left, fair_cap)
 
             high = int(auc.get("currentHighBid", 0))
-            if high == 0:
-                offer = max(1, min(max_bid, max(1500, int(max_bid * 0.12))))
+            ms_rem = (ends_ms - now_ms) if ends_ms > 0 else 9999
+            if ms_rem < 750:
+                # Final snipe before round closes: jump to competitive value instead of tiny +500 steps.
+                step = max(250, int(max_bid * 0.04))
+                offer = min(max_bid, max(high + step, int(max_bid * 0.58)))
+            elif high == 0:
+                offer = max(1, min(max_bid, max(500, int(max_bid * 0.05))))
             else:
-                step = max(150, min(500, int(max_bid * 0.03)))
-                if ends_ms > 0 and (ends_ms - now_ms) < 700:
-                    step = max(100, int(max_bid * 0.02))
+                step = max(250, min(1000, int(max_bid * 0.04)))
                 offer = min(max_bid, high + step)
 
             if offer > high and offer <= bid_budget:
