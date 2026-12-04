@@ -90,37 +90,64 @@ def generate_map_data(
         zone_stores[zi].append(sname)
         store_primary_zone[sname] = zi
 
+    # Distribute total population (~players * pop_per_player) with wide variation (rich hubs vs outskirts)
+    total_pop = players * pop_per_player
+    raw_weights = [rng.uniform(0.40, 1.65) for _ in range(zone_count)]
+    weight_sum = sum(raw_weights)
+    populations = [max(80, int(round(total_pop * w / weight_sum / 10.0) * 10)) for w in raw_weights]
+
+    # Place zone centers on a staggered hex-grid so adjacent zones overlap cleanly (~2-3km lens)
+    # while non-adjacent zones stay separated.
+    step = 0.088
+    row_step = step * 0.866
+    zone_centers: list[tuple[float, float]] = []
+    zone_radii_m: list[int] = []
+    zone_radii_deg: list[float] = []
+    max_pop = max(1, max(populations))
+    for i in range(zone_count):
+        row, col = divmod(i, cols)
+        x_off = (step * 0.5) if (row % 2 == 1) else 0.0
+        cx = round(0.18 + col * step + x_off + rng.uniform(-0.008, 0.008), 5)
+        cy = round(0.14 + row * row_step + rng.uniform(-0.008, 0.008), 5)
+        zone_centers.append((cx, cy))
+        radius = int(round(5800 + 1000 * (populations[i] / max_pop)))
+        zone_radii_m.append(radius)
+        zone_radii_deg.append(radius / 111000.0)
+
+    def _zones_overlap(a: int, b: int) -> bool:
+        dx = zone_centers[a][0] - zone_centers[b][0]
+        dy = zone_centers[a][1] - zone_centers[b][1]
+        return math.hypot(dx, dy) < 0.78 * (zone_radii_deg[a] + zone_radii_deg[b])
+
     def _neighbors(zi: int) -> list[int]:
-        r, c = divmod(zi, cols)
-        out = []
-        for ozi in range(zone_count):
-            if ozi == zi:
-                continue
-            r2, c2 = divmod(ozi, cols)
-            if abs(r - r2) <= 1 and abs(c - c2) <= 1:
-                out.append(ozi)
-        return out
+        return [ozi for ozi in range(zone_count) if ozi != zi and _zones_overlap(zi, ozi)]
 
     extra_2_count = max(0, round(store_count * 0.22))
     hub_3_count = max(0, round(store_count * 0.08))
     multi_stores = rng.sample(store_names, min(extra_2_count + hub_3_count, store_count))
     for idx, sname in enumerate(multi_stores):
         zi0 = store_primary_zone[sname]
-        needed_extra = 2 if idx < hub_3_count else 1
-        for _ in range(needed_extra):
-            candidates = [zi for zi in _neighbors(zi0) if sname not in zone_stores[zi]]
-            if not candidates:
-                candidates = [zi for zi in range(zone_count) if sname not in zone_stores[zi]]
-            if candidates:
-                min_len = min(len(zone_stores[zi]) for zi in candidates)
-                smallest = [zi for zi in candidates if len(zone_stores[zi]) == min_len]
-                zone_stores[rng.choice(smallest)].append(sname)
-
-    # Distribute total population (~players * pop_per_player) with wide variation (rich hubs vs outskirts)
-    total_pop = players * pop_per_player
-    raw_weights = [rng.uniform(0.40, 1.65) for _ in range(zone_count)]
-    weight_sum = sum(raw_weights)
-    populations = [max(80, int(round(total_pop * w / weight_sum / 10.0) * 10)) for w in raw_weights]
+        if idx < hub_3_count:
+            # Find a mutually-overlapping triangle (zi0, z1, z2) so all 3 circles share a real intersection.
+            adj0 = [zi for zi in _neighbors(zi0) if sname not in zone_stores[zi]]
+            tri_cands = []
+            for a_idx in range(len(adj0)):
+                for b_idx in range(a_idx + 1, len(adj0)):
+                    z1, z2 = adj0[a_idx], adj0[b_idx]
+                    if _zones_overlap(z1, z2):
+                        tri_cands.append((len(zone_stores[z1]) + len(zone_stores[z2]), z1, z2))
+            if tri_cands:
+                tri_cands.sort(key=lambda t: t[0])
+                _, z1, z2 = rng.choice(tri_cands[: min(3, len(tri_cands))])
+                zone_stores[z1].append(sname)
+                zone_stores[z2].append(sname)
+                continue
+        # 2-zone hub: pick an overlapping neighbor
+        candidates = [zi for zi in _neighbors(zi0) if sname not in zone_stores[zi]]
+        if candidates:
+            min_len = min(len(zone_stores[zi]) for zi in candidates)
+            smallest = [zi for zi in candidates if len(zone_stores[zi]) == min_len]
+            zone_stores[rng.choice(smallest)].append(sname)
 
     zones = [
         {"name": zname, "population": populations[i], "stores": zone_stores[i]}
@@ -171,27 +198,16 @@ def generate_map_data(
         "#d1b561", "#9961d1", "#61a8d1", "#d18861", "#7dd161", "#d1618f",
         "#61d1a8", "#b561d1",
     ]
-    step = 0.095
-    zone_centers: list[tuple[float, float]] = []
-    zone_radii_deg: list[float] = []
-    zones_geo = []
-    max_pop = max(1, max(populations))
-    for i, z in enumerate(zones):
-        row, col = divmod(i, cols)
-        cx = round(0.18 + col * step + rng.uniform(-0.024, 0.024), 5)
-        cy = round(0.14 + row * step + rng.uniform(-0.024, 0.024), 5)
-        zone_centers.append((cx, cy))
-        radius = int(round(5000 + 3000 * (z["population"] / max_pop)))
-        zone_radii_deg.append(radius / 111000.0)
-        zones_geo.append(
-            {
-                "name": z["name"],
-                "population": z["population"],
-                "c": palette[i % len(palette)],
-                "center": [cx, cy],
-                "radiusMeters": radius,
-            }
-        )
+    zones_geo = [
+        {
+            "name": z["name"],
+            "population": z["population"],
+            "c": palette[i % len(palette)],
+            "center": [zone_centers[i][0], zone_centers[i][1]],
+            "radiusMeters": zone_radii_m[i],
+        }
+        for i, z in enumerate(zones)
+    ]
 
     store_to_zidx: dict[str, list[int]] = {s["name"]: [] for s in stores}
     for zi, z in enumerate(zones):
@@ -216,26 +232,40 @@ def generate_map_data(
             slot_idx, slot_total = single_zone_slot[s["name"]]
             base_ang = (2 * math.pi * slot_idx / slot_total) + (zi * 0.7)
             lng, lat = cx, cy
-            for attempt in range(12):
+            for attempt in range(20):
                 ang = base_ang + rng.uniform(-0.28, 0.28) + attempt * 0.35
-                dist = r_deg * rng.uniform(0.38, 0.72)
+                dist = r_deg * rng.uniform(0.28, 0.68)
                 cand_lng = round(cx + dist * math.cos(ang), 5)
                 cand_lat = round(cy + dist * math.sin(ang), 5)
-                if all((cand_lng - px) ** 2 + (cand_lat - py) ** 2 >= 0.018 ** 2 for px, py in placed_coords):
+                outside_others = all(
+                    math.hypot(cand_lng - zone_centers[ozi][0], cand_lat - zone_centers[ozi][1]) >= zone_radii_deg[ozi] * 1.03
+                    for ozi in range(zone_count)
+                    if ozi != zi
+                )
+                far_from_stores = all((cand_lng - px) ** 2 + (cand_lat - py) ** 2 >= 0.014 ** 2 for px, py in placed_coords)
+                if outside_others and far_from_stores:
                     lng, lat = cand_lng, cand_lat
                     break
-                lng, lat = cand_lng, cand_lat
+                if outside_others or far_from_stores:
+                    lng, lat = cand_lng, cand_lat
         else:
             cx = sum(zone_centers[zi][0] for zi in zidxs) / len(zidxs)
             cy = sum(zone_centers[zi][1] for zi in zidxs) / len(zidxs)
             lng, lat = round(cx, 5), round(cy, 5)
-            for attempt in range(12):
-                cand_lng = round(cx + rng.uniform(-0.010, 0.010), 5)
-                cand_lat = round(cy + rng.uniform(-0.010, 0.010), 5)
-                if all((cand_lng - px) ** 2 + (cand_lat - py) ** 2 >= 0.018 ** 2 for px, py in placed_coords):
+            for attempt in range(24):
+                jitter = 0.008 if attempt < 12 else 0.015
+                cand_lng = round(cx + rng.uniform(-jitter, jitter), 5)
+                cand_lat = round(cy + rng.uniform(-jitter, jitter), 5)
+                inside_all = all(
+                    math.hypot(cand_lng - zone_centers[zi][0], cand_lat - zone_centers[zi][1]) <= zone_radii_deg[zi] * 0.88
+                    for zi in zidxs
+                )
+                far_from_stores = all((cand_lng - px) ** 2 + (cand_lat - py) ** 2 >= 0.012 ** 2 for px, py in placed_coords)
+                if inside_all and far_from_stores:
                     lng, lat = cand_lng, cand_lat
                     break
-                lng, lat = cand_lng, cand_lat
+                if inside_all:
+                    lng, lat = cand_lng, cand_lat
         placed_coords.append((lng, lat))
         stores_geo.append(
             {
@@ -247,10 +277,35 @@ def generate_map_data(
             }
         )
 
-    min_lng = min(c[0] for c in zone_centers) - 0.085
-    max_lng = max(c[0] for c in zone_centers) + 0.085
-    min_lat = min(c[1] for c in zone_centers) - 0.085
-    max_lat = max(c[1] for c in zone_centers) + 0.085
+    # Build organic city silhouette + road network polylines so map-renderer draws terrain & roads cleanly.
+    z_min_lng = min(c[0] for c in zone_centers)
+    z_max_lng = max(c[0] for c in zone_centers)
+    z_min_lat = min(c[1] for c in zone_centers)
+    z_max_lat = max(c[1] for c in zone_centers)
+    mid_lng = (z_min_lng + z_max_lng) * 0.5
+    mid_lat = (z_min_lat + z_max_lat) * 0.5
+    rx = max(0.12, (z_max_lng - z_min_lng) * 0.5 + 0.095)
+    ry = max(0.12, (z_max_lat - z_min_lat) * 0.5 + 0.095)
+    silhouette = []
+    for k in range(28):
+        ang = 2 * math.pi * k / 28
+        wobble = 1.0 + 0.055 * math.sin(3 * ang + 0.4) + 0.035 * math.cos(5 * ang - 0.7)
+        px = round(mid_lng + rx * wobble * math.cos(ang), 5)
+        py = round(mid_lat + ry * wobble * math.sin(ang), 5)
+        silhouette.append([px, py])
+
+    boundary_roads = []
+    for i in range(zone_count):
+        r1, c1 = divmod(i, cols)
+        if c1 + 1 < cols and i + 1 < zone_count:
+            boundary_roads.append([list(zone_centers[i]), list(zone_centers[i + 1])])
+        if i + cols < zone_count:
+            boundary_roads.append([list(zone_centers[i]), list(zone_centers[i + cols])])
+
+    min_lng = min(p[0] for p in silhouette) - 0.025
+    max_lng = max(p[0] for p in silhouette) + 0.025
+    min_lat = min(p[1] for p in silhouette) - 0.025
+    max_lat = max(p[1] for p in silhouette) + 0.025
     outline_geo = {
         "name": name,
         "description": description,
@@ -260,8 +315,8 @@ def generate_map_data(
             "maxLng": round(max_lng, 5),
             "maxLat": round(max_lat, 5),
         },
-        "boundary": [[]],
-        "silhouette": [],
+        "boundary": boundary_roads,
+        "silhouette": silhouette,
     }
 
     return {

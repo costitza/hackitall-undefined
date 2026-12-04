@@ -215,8 +215,9 @@ class AuctionStrategy:
             step = max(150, min(800, int(max_bid * 0.04)))
 
             if ms_rem <= snipe_trigger_ms:
-                # Final RTT-calibrated snipe: commit full max_bid so we don't lose a mega-hub by 5%.
-                offer = min(max_bid, max(high + step, max_bid))
+                # Final RTT-calibrated snipe: jump decisively above high without overpaying full VORP on low-bid rounds.
+                snipe_jump = max(step, min(int(max_bid * 0.25), max(1500, int(high * 0.18))))
+                offer = min(max_bid, high + snipe_jump)
             else:
                 # Modest early probe without revealing our max_bid.
                 offer = min(max_bid, max(high + step, int(max_bid * 0.28)))

@@ -288,7 +288,7 @@ class BeamTradingStrategy:
                 continue
             z_stat = self.world.zone_stats.get(z["id"]) or self.world.zone_stats.get(z.get("name")) or {}
             for zs in z_stat.get("stores", []):
-                if zs.get("storeId") == sid or zs.get("owner") is None:
+                if zs.get("storeId") == sid or (zs.get("owner") or zs.get("ownerTeam")) is None:
                     continue
                 p = zs.get("price") or 0
                 if p and p > 0:
@@ -421,8 +421,11 @@ class BeamTradingStrategy:
             contracts=contracts,
         )
 
-    def _candidate_prices(self, state: SimStoreState, zones: List[SimZone], params: SimParams) -> List[int]:
-        min_p = max(1, int(math.ceil(params.lowest_supplier_price)) + 1)
+    def _candidate_prices(
+        self, state: SimStoreState, zones: List[SimZone], params: SimParams, ticks_left: int = 10
+    ) -> List[int]:
+        est_unit_cost = params.lowest_supplier_price * 1.10
+        min_p = max(1, int(math.ceil(est_unit_cost)) + 2) if ticks_left > 2 else max(1, int(math.ceil(params.lowest_supplier_price)) + 1)
         max_p = max(min_p, int(math.floor(params.reservation_price)) - 1)
 
         next_deliv = sum(
@@ -432,8 +435,9 @@ class BeamTradingStrategy:
         )
         proj_inv = min(state.shelf_capacity, state.inventory + next_deliv)
 
+        p_profit = (params.reservation_price + est_unit_cost) * 0.5
         if proj_inv <= 0:
-            return [max(min_p, int(math.ceil(params.reservation_price)))]
+            return [max(min_p, min(max_p, int(round(p_profit))))]
 
         max_dem = 0.0
         for z in zones:
@@ -492,14 +496,17 @@ class BeamTradingStrategy:
             max_dem = max(60.0, state.shelf_capacity * 0.85)
 
         est_unit_cost = sup_price * base_dur / max(1, base_dur - 1)
-        p_plan = max(price_now, int(round((params.reservation_price + est_unit_cost) * 0.5)))
-        if p_plan >= params.reservation_price:
+        if price_now > est_unit_cost and price_now < params.reservation_price:
+            p_plan = price_now
+        else:
             p_plan = int(round((params.reservation_price + est_unit_cost) * 0.5))
         base_willing = round(max_dem * max(0.0, 1.0 - (p_plan / params.reservation_price)))
 
         margin_ratio = (p_plan - est_unit_cost) / max(1.0, est_unit_cost)
         buf = 1.0 + 0.22 * min(2.0, max(0.8, margin_ratio))
-        if state.inventory < base_willing * 0.25:
+        if state.inventory == 0:
+            buf = max(buf, 1.55)
+        elif state.inventory < base_willing * 0.25:
             buf = max(buf, 1.38)
         target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * buf))))
 
@@ -518,8 +525,9 @@ class BeamTradingStrategy:
         if needed < max(5, int(base_willing * 0.1)):
             return 0, 0
 
-        shelf_fill = 0.98 if state.inventory <= state.shelf_capacity * 0.05 else 0.92
-        shelf_limit = max(0, int(state.shelf_capacity * shelf_fill) - stock_next - pipeline_t2)
+        shelf_fill = 0.99 if state.inventory <= state.shelf_capacity * 0.05 else 0.92
+        expected_inv_t2 = leftover + pipeline_t2
+        shelf_limit = max(0, int(state.shelf_capacity * shelf_fill) - expected_inv_t2)
         total_qty = min(needed, shelf_limit)
         if ticks_left <= 2 * base_dur:
             future_deliv = sum(
@@ -576,20 +584,22 @@ class BeamTradingStrategy:
         for depth in range(horizon):
             next_beam: List[Tuple[float, SimStoreState, int | None]] = []
             for _, st, fp in beam:
-                prices = self._candidate_prices(st, zones, params)
+                prices = self._candidate_prices(st, zones, params, ticks_left=ticks_left - depth)
                 if depth == 0 and len(prices) > 1:
                     coarse: List[Tuple[float, SimStoreState, int]] = []
                     for p in prices:
                         nxt = simulate_store_tick(st, zones, p, params)
                         nw = store_net_worth(nxt, eval_params)
-                        tv = rating_terminal_value(
-                            nxt.rating - initial.rating,
-                            customers_per_rating,
-                            params.demand_per_customer,
-                            unit_margin,
-                            ticks_left,
-                            horizon=1,
-                        )
+                        tv = 0.0
+                        if p >= params.lowest_supplier_price * 1.10 + 2.0:
+                            tv = rating_terminal_value(
+                                nxt.rating - initial.rating,
+                                customers_per_rating,
+                                params.demand_per_customer,
+                                min(unit_margin, max(0.0, p - params.lowest_supplier_price * 1.10)),
+                                ticks_left,
+                                horizon=1,
+                            )
                         coarse.append((nw + tv, nxt, p))
                     coarse.sort(key=lambda x: x[0], reverse=True)
                     best_p0 = coarse[0][2]
@@ -599,14 +609,16 @@ class BeamTradingStrategy:
                 for p in prices:
                     nxt = simulate_store_tick(st, zones, p, params)
                     nw = store_net_worth(nxt, eval_params)
-                    tv = rating_terminal_value(
-                        nxt.rating - initial.rating,
-                        customers_per_rating,
-                        params.demand_per_customer,
-                        unit_margin,
-                        ticks_left,
-                        horizon=depth + 1,
-                    )
+                    tv = 0.0
+                    if p >= params.lowest_supplier_price * 1.10 + 2.0:
+                        tv = rating_terminal_value(
+                            nxt.rating - initial.rating,
+                            customers_per_rating,
+                            params.demand_per_customer,
+                            min(unit_margin, max(0.0, p - params.lowest_supplier_price * 1.10)),
+                            ticks_left,
+                            horizon=depth + 1,
+                        )
                     next_beam.append((nw + tv, nxt, p if fp is None else fp))
 
             next_beam.sort(key=lambda x: x[0], reverse=True)
