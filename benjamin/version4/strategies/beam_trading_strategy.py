@@ -97,8 +97,8 @@ class BeamTradingStrategy:
             zones = self._build_sim_zones(sid, st["rating"], rival_offset)
             sim_state = self._build_sim_store_state(st)
 
-            best_price, best_qty = self._beam_search(
-                sim_state, zones, params, ticks_left, server_max_dur, cheapest_sup_price
+            best_price = self._beam_search_price(
+                sim_state, zones, params, ticks_left
             )
 
             if best_price != st.get("price"):
@@ -116,10 +116,14 @@ class BeamTradingStrategy:
                 int(st.get("price", 0)),
             )
 
-            if best_qty >= 1 and ticks_left >= 3:
+            if ticks_left >= 3:
                 dur = min(server_max_dur, ticks_left)
                 if dur >= 2:
-                    self._order_supply(sid, best_qty, dur)
+                    order_qty = self._compute_supply_order(
+                        sim_state, zones, params, best_price, ticks_left, dur, cheapest_sup_price
+                    )
+                    if order_qty >= 1:
+                        self._order_supply(sid, order_qty, dur)
 
     def _build_sim_params(self) -> SimParams:
         return SimParams(
@@ -265,6 +269,8 @@ class BeamTradingStrategy:
         est_unit_cost = params.lowest_supplier_price * 1.25
         p_profit = (params.reservation_price + est_unit_cost) * 0.5
         cands = {
+            min_p,
+            int(round(p_rev * 0.72)),
             int(round(p_rev)),
             int(round(p_rev * 0.90)),
             int(round(p_profit * 0.92)),
@@ -286,23 +292,18 @@ class BeamTradingStrategy:
         valid = sorted({max(min_p, min(max_p, p)) for p in cands})
         return valid
 
-    def _candidate_orders(
-        self, state: SimStoreState, zones: List[SimZone], params: SimParams, ticks_left: int, max_dur: int, sup_price: int
-    ) -> List[int]:
-        if ticks_left < 3 or max_dur < 2:
-            return [0]
-
-        next_deliv = sum(
-            c.qty_per_tick for c in state.contracts if c.status == "ACTIVE" and c.end_tick >= state.tick + 1
-        )
-        if state.inventory + next_deliv >= int(state.shelf_capacity * 0.88):
-            return [0]
-
-        pipeline_t2 = sum(
-            c.qty_per_tick
-            for c in state.contracts
-            if c.status in ("ACTIVE", "QUEUED") and c.end_tick >= state.tick + 2
-        )
+    def _compute_supply_order(
+        self,
+        state: SimStoreState,
+        zones: List[SimZone],
+        params: SimParams,
+        price_now: int,
+        ticks_left: int,
+        dur: int,
+        sup_price: int,
+    ) -> int:
+        if ticks_left < 3 or dur < 2:
+            return 0
 
         max_dem = 0.0
         for z in zones:
@@ -310,85 +311,66 @@ class BeamTradingStrategy:
             cus = round(z.population * (state.rating / sum_r)) if sum_r > 0 else 0
             max_dem += round(cus * params.demand_per_customer)
 
-        target_rate = max(10, int(round(max_dem * 0.52)))
-        needed = max(0, target_rate - pipeline_t2)
-        if needed == 0:
-            return [0]
+        est_unit_cost = sup_price * 1.25
+        p_plan = max(price_now, int(round((params.reservation_price + est_unit_cost) * 0.5)))
+        if p_plan >= params.reservation_price:
+            p_plan = int(round((params.reservation_price + est_unit_cost) * 0.5))
+        base_willing = round(max_dem * max(0.0, 1.0 - (p_plan / params.reservation_price)))
+        # Keep a 20% buffer above base demand to prevent stockouts between contracts.
+        target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * 1.20))))
 
-        dur = min(max_dur, ticks_left)
-        affordable_max = int(state.cash // max(1, sup_price * dur))
-        shelf_cap_limit = max(0, state.shelf_capacity - state.inventory)
-        cap = min(affordable_max, shelf_cap_limit)
+        next_deliv = sum(
+            c.qty_per_tick for c in state.contracts if c.status == "ACTIVE" and c.end_tick >= state.tick + 1
+        )
+        stock_next = min(state.shelf_capacity, state.inventory + next_deliv)
+        leftover = max(0, stock_next - base_willing)
 
-        raw = {0, min(cap, needed), min(cap, max(1, needed // 2)), min(cap, int(needed * 1.25))}
-        return sorted({q for q in raw if q >= 0})
+        pipeline_t2 = sum(
+            c.qty_per_tick
+            for c in state.contracts
+            if c.status in ("ACTIVE", "QUEUED") and c.end_tick >= state.tick + 2
+        )
+        needed = target_rate - pipeline_t2 - max(0, leftover - int(base_willing * 0.20))
+        if needed < max(5, int(base_willing * 0.1)):
+            return 0
 
-    def _beam_search(
+        affordable_max = int(state.cash // max(1, (sup_price + 1) * dur))
+        shelf_limit = max(0, state.shelf_capacity - state.inventory)
+        return max(0, min(needed, affordable_max, shelf_limit))
+
+    def _beam_search_price(
         self,
         initial: SimStoreState,
         zones: List[SimZone],
         params: SimParams,
         ticks_left: int,
-        max_dur: int,
-        sup_price: int,
-    ) -> Tuple[int, int]:
+    ) -> int:
         horizon = min(self.horizon, max(1, ticks_left))
-        dur = min(max_dur, max(2, ticks_left))
 
-        # Beam entries: (score, sim_state, first_price, first_qty)
-        beam: List[Tuple[float, SimStoreState, int | None, int | None]] = [(0.0, initial, None, None)]
+        # Beam entries: (score, sim_state, first_price)
+        beam: List[Tuple[float, SimStoreState, int | None]] = [(0.0, initial, None)]
 
         for depth in range(horizon):
-            next_beam: List[Tuple[float, SimStoreState, int | None, int | None]] = []
-            for _, st, fp, fq in beam:
+            next_beam: List[Tuple[float, SimStoreState, int | None]] = []
+            for _, st, fp in beam:
                 prices = self._candidate_prices(st, zones, params)
-                orders = (
-                    self._candidate_orders(st, zones, params, ticks_left - depth, max_dur, sup_price)
-                    if depth == 0
-                    else [0]
-                )
                 for p in prices:
-                    for q in orders:
-                        new_c = None
-                        if q > 0:
-                            new_c = SimContract(
-                                qty_per_tick=q,
-                                offered_price=sup_price,
-                                end_tick=st.tick + dur,
-                                duration_ticks=dur,
-                                status="QUEUED",
-                            )
-                        nxt = simulate_store_tick(st, zones, p, params, new_contract=new_c)
-                        nw = store_net_worth(nxt, params)
-                        # Value rating compounding beyond the rollout horizon.
-                        rem_after = max(0, ticks_left - (depth + 1))
-                        rating_value = (nxt.rating - initial.rating) * rem_after * 150.0
-                        score = nw + rating_value
-                        next_beam.append((score, nxt, p if fp is None else fp, q if fq is None else fq))
+                    nxt = simulate_store_tick(st, zones, p, params)
+                    nw = store_net_worth(nxt, params)
+                    rem_after = max(0, ticks_left - (depth + 1))
+                    rating_value = (nxt.rating - initial.rating) * rem_after * 150.0
+                    score = nw + rating_value
+                    next_beam.append((score, nxt, p if fp is None else fp))
 
             next_beam.sort(key=lambda x: x[0], reverse=True)
-            if depth == 0:
-                # Preserve diversity across initial order quantities q so contracts
-                # (which pay upfront and only deliver starting at depth=1) are not
-                # prematurely pruned at depth=0 before their deliveries occur.
-                by_q: dict[int | None, list] = {}
-                for item in next_beam:
-                    by_q.setdefault(item[3], [])
-                    if len(by_q[item[3]]) < 2:
-                        by_q[item[3]].append(item)
-                diversified = [it for grp in by_q.values() for it in grp]
-                diversified.sort(key=lambda x: x[0], reverse=True)
-                beam = diversified[: max(self.beam_width, len(by_q) * 2)]
-            else:
-                beam = next_beam[: self.beam_width]
+            beam = next_beam[: self.beam_width]
             if not beam:
                 break
 
         if not beam or beam[0][2] is None:
-            fallback_p = max(1, int(round(params.reservation_price * 0.5)))
-            return fallback_p, 0
+            return max(1, int(round(params.reservation_price * 0.5)))
 
-        return int(beam[0][2]), int(beam[0][3] or 0)
+        return int(beam[0][2])
 
     def _order_supply(self, store_id: int, qty: int, duration: int):
         remaining_qty = qty
