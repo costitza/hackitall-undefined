@@ -1,0 +1,54 @@
+/* Apply theme-descent to a map container. Earth and the ring fill belong to its outline. */
+.theme-descent {
+  --map-background: #050c14;
+  --map-road: #73cbd2;
+  --map-road-width: 1.4px;
+  --map-road-opacity: .85;
+  --map-zone-fill-opacity: .09;
+  --map-zone-stroke-opacity: .85;
+  --map-zone-stroke-width: 1.1px;
+  --map-neutral-store: #e9b365;
+  --map-marker-stroke: #ffe3ad;
+  --map-marker-radius: 4.5px;
+  --map-marker-stroke-width: 1.2px;
+  --map-marker-label-color: #07111d;
+  --map-label-background: #0d2430;
+  --map-name-color: #d3f1f0;
+  --map-secondary-text: #7daab4;
+  --map-name-font: 600 10px monospace;
+  --map-population-font: 8px monospace;
+  --map-foreground: #82b2be;
+  --map-furniture-font: 10px monospace;
+  color: #bfe5e7;
+  background: #08141f;
+  border: 1px solid #2c4d60;
+  border-radius: 2px;
+  box-shadow: 0 0 32px #3aa5c512, 0 16px 32px #0005;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.theme-descent .theme-header { border-bottom: 1px solid #2c4d60; background: linear-gradient(110deg,#102836,#091520); }
+.theme-descent .theme-kicker { color: #6eb5c4; letter-spacing: .2em; }
+.theme-descent .theme-title { color: #ddf5f3; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; letter-spacing: .06em; }
+.theme-descent .theme-description { color: #729ba9; }
+.theme-descent .theme-stage { position: relative; box-sizing: border-box; margin: 16px; border: 1px solid #244b5b; }
+.theme-descent canvas { border: 0; }
+.theme-descent .theme-stage::after {
+  content: ''; position: absolute; inset: 0; pointer-events: none;
+  background-image: linear-gradient(#4989a218 1px,transparent 1px),linear-gradient(90deg,#4989a218 1px,transparent 1px),repeating-linear-gradient(0deg,#7dafca06 0 1px,transparent 1px 4px);
+  background-size: 40px 40px,40px 40px,100% 4px;
+}
+.theme-descent .corner { position:absolute; width:18px; height:18px; border-color:#71c4d3; border-style:solid; pointer-events:none; z-index:2; }
+.theme-descent .corner.tl { top:-1px; left:-1px; border-width:2px 0 0 2px; }
+.theme-descent .corner.tr { top:-1px; right:-1px; border-width:2px 2px 0 0; }
+.theme-descent .corner.bl { bottom:-1px; left:-1px; border-width:0 0 2px 2px; }
+.theme-descent .corner.br { bottom:-1px; right:-1px; border-width:0 2px 2px 0; }
+.theme-descent .theme-footer { border-top: 1px solid #244b5b; color: #6b9da9; letter-spacing: .09em; }
+.theme-descent .retail-map-controls { border:0; border-radius:0; background:#08141f; padding:4px 18px 18px; }
+.theme-descent .retail-map-button { color:#83b4c0; background:#0c1d2a; border-color:#2b4f61; border-radius:1px; }
+.theme-descent .retail-map-button:hover { color:#d5f4f4; background:#173348; }
+.theme-descent .retail-map-button[aria-pressed='true'] { color:#bceeea; background:#173e4a; border-color:#65b3c1; box-shadow:inset 0 -2px #65b3c1; }
+.theme-descent .retail-map-button:focus-visible, .theme-descent canvas:focus-visible { outline-color:#65b3c1; }
+.theme-descent .retail-map-legend { border-top:1px solid #244b5b; margin-top:7px; padding-top:11px; }
+.theme-descent .retail-map-legend-detail { color:#6b9da9; }
+.theme-descent .retail-map-swatch { border-color:#7298a9; }
+.theme-descent .retail-map-legend-row:not([data-map-zone]):not([data-map-owner]):not([data-map-rating]) .retail-map-swatch { background-color:var(--map-neutral-store) !important; }

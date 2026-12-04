@@ -1,0 +1,52 @@
+/* Apply theme-city to a map container. All selectors are scoped to that container. */
+.theme-city {
+  --map-background: #efe9d8;
+  --map-city-fill: #d4dcc8;
+  --map-city-stroke: #83967c;
+  --map-city-stroke-width: 1.2px;
+  --map-road: #927649;
+  --map-road-width: 1.6px;
+  --map-road-opacity: .8;
+  --map-zone-fill-opacity: .065;
+  --map-zone-stroke-opacity: .6;
+  --map-zone-stroke-width: 1.3px;
+  --map-neutral-store: #28584a;
+  --map-marker-stroke: #fff8e4;
+  --map-marker-radius: 5px;
+  --map-marker-stroke-width: 1.4px;
+  --map-marker-label-color: #fff8e4;
+  --map-label-background: #f8f2e3;
+  --map-name-color: #244639;
+  --map-secondary-text: #677365;
+  --map-name-font: 600 11px Georgia, serif;
+  --map-population-font: 9px Georgia, serif;
+  --map-foreground: #41513c;
+  --map-furniture-font: 11px Georgia, serif;
+  color: #334936;
+  background: #e9e2cf;
+  border: 1px solid #b9b39c;
+  border-radius: 3px;
+  box-shadow: 0 16px 32px #0002;
+  font-family: Georgia, serif;
+}
+.theme-city .theme-header { border-bottom: 1px solid #b9b39c; }
+.theme-city .theme-kicker { color: #71806b; }
+.theme-city .theme-title { color: #2c4736; }
+.theme-city .theme-description { color: #66735e; }
+.theme-city .theme-stage { position: relative; box-sizing: border-box; margin: 16px; padding: 8px; background: #f7f1e1; border: 1px solid #adb398; }
+.theme-city canvas { border: 0; }
+.theme-city .theme-stage::after {
+  content: ''; position: absolute; inset: 8px; pointer-events: none;
+  background-image: radial-gradient(#6e5e3a55 .45px, transparent .8px);
+  background-size: 4px 4px; opacity: .18;
+}
+.theme-city .theme-footer { border-top: 1px solid #b9b39c; color: #66735e; }
+.theme-city .retail-map-controls { border: 0; border-radius: 0; background: #e9e2cf; padding: 4px 18px 18px; color: #334936; font-family: Georgia, serif; }
+.theme-city .retail-map-button { color: #41543f; background: #f8f2e3; border-color: #b7b89f; border-radius: 2px; }
+.theme-city .retail-map-button:hover { background: #d4dcc8; }
+.theme-city .retail-map-button[aria-pressed='true'] { color: #f8f2e3; background: #466a54; border-color: #466a54; }
+.theme-city .retail-map-button:focus-visible, .theme-city canvas:focus-visible { outline-color: #466a54; }
+.theme-city .retail-map-legend { border-top: 1px solid #c5c4ad; margin-top: 7px; padding-top: 11px; }
+.theme-city .retail-map-legend-detail { color: #66735e; }
+.theme-city .retail-map-swatch { border-color: #6b7a61; }
+.theme-city .retail-map-legend-row:not([data-map-zone]):not([data-map-owner]):not([data-map-rating]) .retail-map-swatch { background-color: var(--map-neutral-store) !important; }

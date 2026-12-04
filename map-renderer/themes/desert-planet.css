@@ -1,0 +1,126 @@
+/* Apply theme-desert-planet to the map container. Artwork remains in the outline. */
+.theme-desert-planet {
+  --map-background: #2a211b;
+  --map-city-fill: #cfad70;
+  --map-city-stroke: #8b6337;
+  --map-city-stroke-width: 1.5px;
+  --map-road: #e0b566;
+  --map-road-width: 1px;
+  --map-road-opacity: 0.75;
+
+  --map-zone-fill: #bc713b;
+  --map-zone-stroke: #f2cca1;
+  --map-zone-fill-opacity: 0.13;
+  --map-zone-stroke-opacity: 0.8;
+  --map-zone-stroke-width: 1.5px;
+
+  --map-neutral-store: #7b3d22;
+  --map-marker-stroke: #ffe0a4;
+  --map-owned-stroke: #b4dfe3;
+  --map-marker-radius: 7.5px;
+  --map-marker-stroke-width: 1.2px;
+  --map-marker-label-color: #fff1cd;
+  --map-marker-label-font: 700 10px Georgia, serif;
+
+  --map-label-background: #3a2b20;
+  --map-name-color: #fff0ce;
+  --map-secondary-text: #d5bd91;
+  --map-name-font: 600 12px Georgia, serif;
+  --map-population-font: 10px Georgia, serif;
+  --map-foreground: #ead7b0;
+  --map-furniture-font: 11px Georgia, serif;
+  --map-dim-opacity: 0.22;
+  --map-marker-label-overlap-opacity: 0.45;
+
+  color: #ead7b0;
+  background: #2b2118;
+  border: 1px solid #8c6b42;
+  border-radius: 2px;
+  box-shadow: 0 16px 32px #0004, inset 0 0 0 1px #e3bf7820;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+
+.theme-desert-planet .theme-header {
+  background: linear-gradient(110deg, #493322, #2b2118);
+  border-bottom: 1px solid #8c6b42;
+}
+.theme-desert-planet .theme-kicker {
+  color: #cbb583;
+  border-left: 3px solid #76aaa7;
+  padding-left: 8px;
+  letter-spacing: .18em;
+}
+.theme-desert-planet .theme-title { color: #f2dfb4; }
+.theme-desert-planet .theme-description { color: #bcaa85; }
+.theme-desert-planet .theme-stage {
+  position: relative;
+  box-sizing: border-box;
+  margin: 16px;
+  padding: 8px;
+  background: #43301f;
+  border: 1px solid #a47b43;
+  box-shadow: inset 0 0 0 3px #251c14;
+}
+.theme-desert-planet canvas { border: 0; border-radius: 0; }
+.theme-desert-planet .theme-stage::after {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  pointer-events: none;
+  background-image: radial-gradient(#f5d69b55 .45px, transparent .85px),
+    radial-gradient(#301d0e55 .45px, transparent .85px);
+  background-size: 4px 4px, 7px 7px;
+  background-position: 0 0, 2px 3px;
+  box-shadow: inset 0 0 32px #120b0630;
+  opacity: .2;
+}
+.theme-desert-planet .corner {
+  display: block;
+  position: absolute;
+  width: 14px;
+  height: 14px;
+  border-color: #d2ac6d;
+  border-style: solid;
+  pointer-events: none;
+  z-index: 2;
+}
+.theme-desert-planet .corner.tl { top: -1px; left: -1px; border-width: 2px 0 0 2px; }
+.theme-desert-planet .corner.tr { top: -1px; right: -1px; border-width: 2px 2px 0 0; }
+.theme-desert-planet .corner.bl { bottom: -1px; left: -1px; border-width: 0 0 2px 2px; }
+.theme-desert-planet .corner.br { bottom: -1px; right: -1px; border-width: 0 2px 2px 0; }
+.theme-desert-planet .theme-footer {
+  color: #baa47a;
+  border-top: 1px solid #775937;
+  letter-spacing: .08em;
+}
+.theme-desert-planet .retail-map-controls {
+  color: #ead7b0;
+  background: #2b2118;
+  border: 0;
+  border-radius: 0;
+  padding: 4px 18px 18px;
+  font-family: Georgia, 'Times New Roman', serif;
+}
+.theme-desert-planet .retail-map-button {
+  color: #dfc695;
+  background: #3d2b1e;
+  border-color: #795b37;
+  border-radius: 1px;
+}
+.theme-desert-planet .retail-map-button:hover { color: #fff0d0; background: #513923; }
+.theme-desert-planet .retail-map-button[aria-pressed='true'] {
+  color: #fff0d0;
+  background: #865730;
+  border-color: #c9985c;
+  box-shadow: inset 0 -2px #76aaa7;
+}
+.theme-desert-planet .retail-map-button:focus-visible,
+.theme-desert-planet canvas:focus-visible { outline-color: #a5d4d1; }
+.theme-desert-planet .retail-map-legend {
+  border-top: 1px solid #775937;
+  margin-top: 7px;
+  padding-top: 11px;
+}
+.theme-desert-planet .retail-map-legend-detail { color: #baa47a; }
+.theme-desert-planet .retail-map-swatch { border-color: #a08052; }
+.theme-desert-planet .retail-map-legend-row:not([data-map-zone]):not([data-map-owner]):not([data-map-rating]) .retail-map-swatch { background-color: var(--map-neutral-store) !important; }
