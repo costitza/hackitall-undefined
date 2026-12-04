@@ -3,6 +3,7 @@ __pycache__/
 *.pyc
 *.log
 trainer/logs/
+trainer/logs_py/
 trainer/arena_keys.json
 etapa1_licitatie.json
 etapa2_joc.json

@@ -4,6 +4,7 @@
 #
 #   powershell -ExecutionPolicy Bypass -File .\concurs.ps1 -Server https://SERVER -ApiKey CHEIA
 #   powershell -ExecutionPolicy Bypass -File .\concurs.ps1 -Server https://SERVER -ApiKey CHEIA -PlayingTicks 500 -Params best_params.json
+#   powershell -ExecutionPolicy Bypass -File .\concurs.ps1 -Server https://SERVER -ApiKey CHEIA -Versiune v5   # o versiune din versiuni\
 #
 # Oprire: Ctrl+C (de două ori dacă e nevoie).
 param(
@@ -11,10 +12,12 @@ param(
     [Parameter(Mandatory = $true)][string]$ApiKey,
     [int]$PlayingTicks = 500,
     [string]$Params = "",
-    [string]$Py = "py -3"
+    [string]$Py = "py -3",
+    [string]$Versiune = ""
 )
 Set-Location $PSScriptRoot
-$argv = @("bot.py", "--server", $Server, "--api-key", $ApiKey, "--playing-ticks", "$PlayingTicks",
+$script = if ($Versiune -ne "") { "versiuni/$Versiune/bot.py" } else { "bot.py" }
+$argv = @($script, "--server", $Server, "--api-key", $ApiKey, "--playing-ticks", "$PlayingTicks",
           "--loop", "--log-file", "dragon.log", "--csv", "dragon_ticks.csv")
 if ($Params -ne "") { $argv += @("--params", $Params) }
 

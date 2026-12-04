@@ -94,7 +94,7 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
               scenario: str = "default", seed: int = 0, opponents: str = "dragon:5,naive:7,greedy:7",
               opponent_cmds: list[str] | None = None, server: str = "http://127.0.0.1:8080",
               secret: str = "changeme-local", auction_strategy: str | None = None, keep_logs: bool = True,
-              compare: list[str] | None = None) -> dict:
+              compare: list[str] | None = None, me_script: str = "bot.py", me_params: str | None = None) -> dict:
     admin = Admin(server, secret)
     rnd = random.Random(seed)
     roster = ensure_teams(admin, teams)
@@ -104,7 +104,9 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
         time.sleep(0.5)
     map_id = None
     if scenario != "default":
-        map_id = admin.upload_map(map_zip(generate_map(scenario, seed)))
+        gm = generate_map(scenario, seed)
+        gm["name"] = f"{gm['name']}-{int(time.time())}"   # nume unic: serverul refuză o hartă cu nume existent
+        map_id = admin.upload_map(map_zip(gm))
     body = {"name": f"arena {scenario} {seed}", "tickIntervalMs": tick_ms, "playingTicks": ticks,
             "auctionRoundDurationSeconds": round_s, "startingBalance": 100000,
             "participatingTeamIds": [t["id"] for t in roster], "mapId": map_id}
@@ -131,10 +133,19 @@ def run_arena(params: Params, teams: int = 20, ticks: int = 50, tick_ms: int = 5
         counters[base] = counters.get(base, 0) + 1
         return f"{base}-{counters[base]}"
 
-    ppath = os.path.join(tmp, "me.json")
-    params.save(ppath)
-    launch([py, "-u", "bot.py", "--server", server, "--api-key", me["key"], "--playing-ticks", str(ticks),
-            "--params", ppath], "me")
+    if me_script == "bot.py":
+        ppath = os.path.join(tmp, "me.json")
+        params.save(ppath)
+        launch([py, "-u", "bot.py", "--server", server, "--api-key", me["key"], "--playing-ticks", str(ticks),
+                "--params", ppath], "me")
+    else:
+        # altă versiune (ex. versiuni/v5/bot.py) joacă drept DRAGON, cu parametrii ei impliciți
+        ver = os.path.basename(os.path.dirname(os.path.abspath(os.path.join(ROOT, me_script))))
+        labels[me["name"]] = f"DRAGON {ver} (tu)"
+        cmd = [py, "-u", me_script, "--server", server, "--api-key", me["key"], "--playing-ticks", str(ticks)]
+        if me_params:
+            cmd += ["--params", os.path.abspath(me_params)]
+        launch(cmd, "me")
     slots = roster[1:]
     plan = []
     for part in opponents.split(","):
@@ -273,10 +284,13 @@ def main():
     ap.add_argument("--auction-strategy", default=None, choices=[None, "SEQUENTIAL", "ZONE_PARALLEL"])
     ap.add_argument("--compare", action="append", default=[],
                     help="adaugă în meci o copie Dragon cu acești parametri (JSON), ca rival direct")
+    ap.add_argument("--me-script", default="bot.py",
+                    help="ce bot joacă drept DRAGON (ex. versiuni/v5/bot.py); implicit botul din rădăcină")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     r = run_arena(Params.load(a.params), a.teams, a.ticks, a.tick_ms, a.round_s, a.map, a.seed, a.opponents,
-                  a.opponent_cmd, a.server, a.secret, a.auction_strategy, compare=a.compare)
+                  a.opponent_cmd, a.server, a.secret, a.auction_strategy, compare=a.compare,
+                  me_script=a.me_script.replace("\\", "/"), me_params=a.params if a.me_script != "bot.py" else None)
     print()
     print(format_standings(r["standings"], a.map, a.seed))
     print(json.dumps({k: v for k, v in r.items() if k != "standings"}, indent=2))
