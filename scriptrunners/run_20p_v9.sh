@@ -11,15 +11,19 @@ SERVER="${SERVER:-http://localhost:8080}"
 ADMIN_SECRET="${ADMIN_SECRET:-changeme-local}"
 LOG_DIR="$ROOT_DIR/scriptrunners/logs"
 MAP_DIR="$ROOT_DIR/scriptrunners/generated_maps"
-KEYS_FILE="$ROOT_DIR/scriptrunners/teams_20_personas.json"
+KEYS_FILE="$ROOT_DIR/scriptrunners/teams_20_v9.json"
 mkdir -p "$LOG_DIR" "$MAP_DIR"
 
+# Requested defaults: 10s auction, 500ms cooldown, 500 ticks, 1000ms (1s) per tick
 AUCTION_SEC=10
 BID_COOLDOWN_MS=500
 TICKS=500
-TICK_MS=500
-MAP_MOD="noi"
-MARFA="aleator"
+TICK_MS=1000
+
+MAP_SOURCE="unbiased"        # unbiased | harti
+ARCHETYPE="random"           # unbiased_map_gen.py archetype
+MAP_MOD="noi"                # harti/generare.py mod: noi | colegi | dragon | mix
+MARFA="aleator"              # harti/generare.py marfa: aleator | natural | <float>
 SEED="$(( (RANDOM % 9000) + 1000 ))"
 MATCH_NR=1
 AUTO_EXIT=1
@@ -28,6 +32,8 @@ while [[ $# -gt 0 ]]; do
   case "$1" in
     --server) SERVER="$2"; shift 2 ;;
     --admin-secret) ADMIN_SECRET="$2"; shift 2 ;;
+    --source) MAP_SOURCE="$2"; shift 2 ;;
+    --archetype) ARCHETYPE="$2"; shift 2 ;;
     --mod) MAP_MOD="$2"; shift 2 ;;
     --marfa) MARFA="$2"; shift 2 ;;
     --seed) SEED="$2"; shift 2 ;;
@@ -38,7 +44,18 @@ while [[ $# -gt 0 ]]; do
     --bid-cooldown-ms) BID_COOLDOWN_MS="$2"; shift 2 ;;
     --no-auto-exit) AUTO_EXIT=0; shift ;;
     -h|--help)
-      echo "Usage: bash scriptrunners/run_20p_personas.sh [options]"
+      echo "Usage: bash scriptrunners/run_20p_v9.sh [options]"
+      echo "  --source <unbiased|harti>       Map generator source (default: unbiased)"
+      echo "  --archetype <name|random>       Archetype for unbiased_map_gen.py (default: random)"
+      echo "  --mod <noi|colegi|dragon|mix>   Mode for harti/generare.py (default: noi)"
+      echo "  --marfa <aleator|natural|float> Supply ratio mode for harti/generare.py (default: aleator)"
+      echo "  --seed <int>                    Map RNG seed"
+      echo "  --ticks <int>                   Playing ticks (default: 500)"
+      echo "  --tick-ms <int>                 Tick interval ms (default: 1000)"
+      echo "  --auction-sec <int>             Auction round seconds (default: 10)"
+      echo "  --bid-cooldown-ms <int>         Auction bid cooldown ms (default: 500)"
+      echo "  --server <url>                  Server URL (default: http://localhost:8080)"
+      echo "  --admin-secret <secret>         Admin secret (default: changeme-local)"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -46,8 +63,8 @@ while [[ $# -gt 0 ]]; do
 done
 
 TS="$(date +%Y%m%d_%H%M%S)"
-LOG_FILE="$LOG_DIR/personas_20p_${TS}.log"
-ln -sfn "$LOG_FILE" "$LOG_DIR/latest_20p_personas.log"
+LOG_FILE="$LOG_DIR/v9_20p_${TS}.log"
+ln -sfn "$LOG_FILE" "$LOG_DIR/latest_20p_v9.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
 PIDS=()
@@ -63,19 +80,22 @@ cleanup() {
 }
 trap cleanup EXIT INT TERM
 
-# 11 flagship bots (Benjamin v6-v8, Cockson v5-v8, Dragon latest + v6-v8) + 9 Dragon Trainer Personas
+# 20 bots (40 stores):
+#   Dragon (3): v9, v8, v7
+#   Benjamin (4): v9, v8, v7, v6
+#   Cockson (3): v8, v7, v6
+#   Personas (10): dragon/trainer/personas
 TEAM_LIST=(
+  "benjamin-v9"
   "benjamin-v8"
   "benjamin-v7"
   "benjamin-v6"
   "cockson-v8"
   "cockson-v7"
   "cockson-v6"
-  "cockson-v5"
-  "dragon-latest"
+  "dragon-v9"
   "dragon-v8"
   "dragon-v7"
-  "dragon-v6"
   "p-allin-top"
   "p-ultra-sniper"
   "p-supply-hog"
@@ -85,22 +105,34 @@ TEAM_LIST=(
   "p-early-grabber"
   "p-lean-supply"
   "p-long-horizon"
+  "p-two-mid"
 )
 TEAM_NAMES_CSV="$(IFS=,; echo "${TEAM_LIST[*]}")"
 NUM_PLAYERS="${#TEAM_LIST[@]}"
 
 echo "================================================================"
-echo " 20-Bot Personas Match (Benjamin v6-v8 | Cockson v5-v8 | Dragon v6-v8 | 10 Personas)"
+echo " 20-Bot v9 Match (40 Stores)"
+echo " Roster: Benjamin(v9,v8,v7,v6) | Cockson(v8,v7,v6) | Dragon(v9,v8,v7) | 10 Personas"
 echo " Config: AUCTION=${AUCTION_SEC}s | COOLDOWN=${BID_COOLDOWN_MS}ms | TICKS=${TICKS} | TICK_MS=${TICK_MS}ms"
+echo " Map:    source=${MAP_SOURCE} | seed=${SEED}"
 echo " Log:    ${LOG_FILE}"
 echo "================================================================"
 
 if [[ -n "${CUSTOM_MAP_ZIP:-}" && -f "${CUSTOM_MAP_ZIP}" ]]; then
   MAP_ZIP="$CUSTOM_MAP_ZIP"
   echo "1/4 Using custom map -> $MAP_ZIP..."
+elif [[ "$MAP_SOURCE" == "unbiased" ]]; then
+  MAP_ZIP="$MAP_DIR/v9_unbiased_${ARCHETYPE}_seed${SEED}.zip"
+  echo "1/4 Generating map via scriptrunners/unbiased_map_gen.py -> $MAP_ZIP..."
+  python3 "$ROOT_DIR/scriptrunners/unbiased_map_gen.py" \
+    --archetype "$ARCHETYPE" \
+    --seed "$SEED" \
+    --players "$NUM_PLAYERS" \
+    --stores-per-player 2 \
+    --out "$MAP_ZIP"
 else
-  MAP_ZIP="$MAP_DIR/personas20_${MAP_MOD}_seed${SEED}_m${MATCH_NR}.zip"
-  echo "1/4 Generating map via harti/generare.py -> $MAP_ZIP..."
+  MAP_ZIP="$MAP_DIR/v9_harti_${MAP_MOD}_seed${SEED}_m${MATCH_NR}.zip"
+  echo "1/4 Generating map via harti/generare.py (mod=${MAP_MOD}, marfa=${MARFA}) -> $MAP_ZIP..."
   python3 - "$ROOT_DIR" "$SEED" "$MATCH_NR" "$NUM_PLAYERS" "$MAP_MOD" "$MARFA" "$MAP_ZIP" <<'PY'
 import sys
 from pathlib import Path
@@ -158,24 +190,23 @@ launch_bot() {
   PIDS+=($!)
 }
 
-# Benjamin (v8, v7, v6)
-launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" --playing-ticks "$TICKS"
-launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "${TEAM_LIST[1]}"
-launch_bot "benjamin-v6" "$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[2]}" --name "${TEAM_LIST[2]}"
+# Benjamin (v9, v8, v7, v6)
+launch_bot "benjamin-v9" "$PYTHON" -u "$ROOT_DIR/benjamin/version9/bot/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" --playing-ticks "$TICKS"
+launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "${TEAM_LIST[1]}" --playing-ticks "$TICKS"
+launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --server "$SERVER" --api-key="${KEYS[2]}" --name "${TEAM_LIST[2]}"
+launch_bot "benjamin-v6" "$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}"
 
-# Cockson (v8 NEW!, v7, v6, v5)
-launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[3]}"
-launch_bot "cockson-v7" "$PYTHON" -u "$ROOT_DIR/Cockson/v7/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}"
-launch_bot "cockson-v6" "$PYTHON" -u "$ROOT_DIR/Cockson/v6/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}"
-launch_bot "cockson-v5" "$PYTHON" -u "$ROOT_DIR/Cockson/v5/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}"
+# Cockson (v8, v7, v6)
+launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}"
+launch_bot "cockson-v7" "$PYTHON" -u "$ROOT_DIR/Cockson/v7/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}"
+launch_bot "cockson-v6" "$PYTHON" -u "$ROOT_DIR/Cockson/v6/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}"
 
-# Dragon (latest dragon/bot.py, v8, v7, v6)
-launch_bot "dragon-latest" "$PYTHON" -u "$ROOT_DIR/dragon/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS"
+# Dragon (v9, v8, v7)
+launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS"
 launch_bot "dragon-v8" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v8/bot.py" --server "$SERVER" --api-key="${KEYS[8]}"
 launch_bot "dragon-v7" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v7/bot.py" --server "$SERVER" --api-key="${KEYS[9]}"
-launch_bot "dragon-v6" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v6/bot.py" --server "$SERVER" --api-key="${KEYS[10]}"
 
-# 9 Dragon Trainer Personas
+# 10 Dragon Trainer Personas
 PERSONAS=(
   "allin-top"
   "ultra-sniper"
@@ -186,9 +217,10 @@ PERSONAS=(
   "early-grabber"
   "lean-supply"
   "long-horizon"
+  "two-mid"
 )
 for pidx in "${!PERSONAS[@]}"; do
-  kidx=$((11 + pidx))
+  kidx=$((10 + pidx))
   pname="${PERSONAS[$pidx]}"
   launch_bot "p-${pname}" "$PYTHON" -u "$ROOT_DIR/dragon/bot.py" \
     --server "$SERVER" --api-key="${KEYS[$kidx]}" --playing-ticks "$TICKS" \
