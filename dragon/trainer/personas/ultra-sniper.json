@@ -1,0 +1,12 @@
+{
+  "descriere": "Licitează și mai târziu decât noi (40 ms) cu marjă mare: testează „ultimul cuvânt”",
+  "params": {
+    "snipe_min_ms": 40,
+    "snipe_safety_ms": 10,
+    "snipe_jitter_ms": 5,
+    "snipe_margin_frac": 0.05,
+    "snipe_margin_max_frac": 0.08,
+    "target_cash_frac": 0.8,
+    "target_cash_top": 0.88
+  }
+}

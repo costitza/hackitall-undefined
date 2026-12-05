@@ -1,0 +1,10 @@
+{
+  "descriere": "Stoc minim, contracte scurte, cash maxim la licitație",
+  "params": {
+    "supply_buffer": 0.03,
+    "ladder_short_ticks": 4,
+    "contract_ticks_pref": 15,
+    "ladder_base_frac": 0.5,
+    "reserve_cash": 6000
+  }
+}

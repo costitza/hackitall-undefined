@@ -1,0 +1,10 @@
+{
+  "descriere": "Foarte răbdător: doar topul 5%, așteaptă mereu ținta cea mai bună",
+  "params": {
+    "target_frac": 0.05,
+    "target_min": 2,
+    "wait_margin": 0.5,
+    "target_cash_frac": 0.85,
+    "target_cash_top": 0.9
+  }
+}

@@ -1,0 +1,69 @@
+{
+  "price_ratio": 0.5837594936708861,
+  "rounds": 40,
+  "rival_target_bids": {
+    "Arena 08": 20152,
+    "Arena 07": 21361,
+    "Arena 04": 82025,
+    "Arena 20": 88000,
+    "Arena 18": 85000,
+    "Arena 06": 72025,
+    "Arena 09": 97000,
+    "Arena 02": 50040,
+    "Arena 17": 47883
+  },
+  "rival_first_bids": {
+    "Arena 08": 20152,
+    "Arena 14": 45000,
+    "Arena 07": 47169,
+    "Arena 11": 85000,
+    "Arena 04": 2975,
+    "Arena 19": 50000,
+    "Arena 06": 2000,
+    "Arena 20": 88000,
+    "Arena 03": 2000,
+    "Arena 18": 85000,
+    "Arena 09": 97000,
+    "Arena 12": 45000,
+    "Arena 02": 50040,
+    "Arena 01": 45000,
+    "Arena 15": 11198,
+    "Arena 13": 45000,
+    "Arena 10": 76960,
+    "Arena 16": 46160,
+    "Arena 17": 46117
+  },
+  "plan_aggr": 0.8619348219484794,
+  "time": 1796468263.2143114,
+  "server": "http://127.0.0.1:8080",
+  "tuned": {
+    "supply_buffer": 0.15,
+    "ladder_base_frac": 0.75,
+    "expensive_margin_min": 1.4,
+    "poor_wait": 4,
+    "cancel_patience": 1.0,
+    "grab_frac": 0.06
+  },
+  "history": [
+    {
+      "time": 1796467111.9040287,
+      "score": 100000
+    },
+    {
+      "time": 1796467851.9221244,
+      "score": 2076078
+    }
+  ],
+  "accounting": {
+    "units": 112888,
+    "revenue": 4293785,
+    "discarded": 0,
+    "goods_spent": 2263853.8000000003,
+    "cancel_loss": 5080.8,
+    "stockout_ticks": 1,
+    "store_ticks": 500,
+    "min_listed": 17,
+    "stores": 1,
+    "score": 2076078
+  }
+}

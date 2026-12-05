@@ -1,0 +1,10 @@
+{
+  "descriere": "Licitează sus pe tot (chilipiruri până la 25%, magazine fără ofertă până la 20%)",
+  "params": {
+    "overbid": 1.2,
+    "bargain_frac": 0.25,
+    "grab_frac": 0.2,
+    "grab_base_frac": 0.15,
+    "target_cash_frac": 0.75
+  }
+}

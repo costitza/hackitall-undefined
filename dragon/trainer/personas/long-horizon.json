@@ -1,0 +1,8 @@
+{
+  "descriere": "Privește departe: rating pe 140 de tick-uri, MPC pe 8 pași (stil Benjamin)",
+  "params": {
+    "rating_horizon": 140,
+    "mpc_horizon": 8,
+    "rating_weight": 1.3
+  }
+}
