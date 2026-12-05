@@ -65,22 +65,26 @@ def rating_terminal_value(
     cash_survival: bool = False,
     current_rating: float = 3.0,
     stocked_ratio: float = 0.0,
+    extreme_low_stock_scarcity: bool = False,
 ) -> float:
     """
     Shadow value of rating gained by the end of the 5-tick Beam Search horizon.
-    Disabled in the final 12 ticks (liquidation) and damped during early low-cash survival.
+    Disabled in the final 12 ticks (liquidation) and damped during early low-cash survival
+    or extreme low-stock scarcity.
     """
     if ticks_left <= 12 or ticks_left <= horizon:
         return 0.0
     effective_horizon = min(ticks_left - horizon, 140)
     if cash_survival:
         weight = 0.15
+    elif extreme_low_stock_scarcity and current_rating >= 2.5:
+        weight = 0.40
     elif current_rating < 2.2 and ticks_left > 25:
         # Recovering low rating is high-ROI over remaining game ticks
         weight = 1.15
-    elif current_rating < 4.2 and stocked_ratio >= 0.45 and ticks_left > 30:
-        # Shelf has plenty of unsold stock -> grow rating instead of stagnating above zone_avg
-        weight = 0.95
+    elif current_rating < 4.2 and stocked_ratio >= 0.35 and ticks_left > 30:
+        # Shelf has unsold stock -> grow rating instead of stagnating above zone_avg
+        weight = 0.90
     else:
         weight = 0.65
     return (
@@ -399,7 +403,7 @@ class BeamTradingStrategy:
             )
             streak = self.idle_streak.get(sid, 0)
             if streak >= 2 and cur_inv > 0 and prev_obs is not None and ticks_left > 12:
-                min_safe = max(1, int(math.ceil(eff_cost * 1.10)) + 2)
+                min_safe = max(1, int(math.ceil(eff_cost)) + 2)
                 best_price = min(best_price, max(min_safe, prev_obs[2] - 2 * (streak - 1)))
 
             pending_prices.append((st, best_price))
@@ -536,15 +540,15 @@ class BeamTradingStrategy:
         base_floor = max(1.0, float(self.world.lowest_supplier_price))
         tot_q, tot_cost = 0, 0.0
         for c in self.world.contracts.values():
-            if (
-                c.get("storeId") == sid
-                and c.get("status") in ("ACTIVE", "QUEUED")
-                and int(c.get("quantityPerTick", 0) or 0) > 0
-                and float(c.get("unitPrice", 0) or 0) > 0
-            ):
-                q = int(c["quantityPerTick"])
+            if c.get("storeId") != sid or c.get("status") not in ("ACTIVE", "QUEUED"):
+                continue
+            q = int(c.get("quantityPerTick", 0) or 0)
+            c_price = float(c.get("offeredPrice") or c.get("pricePerUnit") or c.get("unitPrice") or 0)
+            dur = max(2, int(c.get("durationTicks") or 10))
+            if q > 0 and c_price > 0:
                 tot_q += q
-                tot_cost += q * float(c["unitPrice"])
+                # Amortize 1-tick activation delay directly (no separate *1.10 later)
+                tot_cost += q * (c_price * dur / (dur - 1))
         if tot_q > 0:
             return max(base_floor, tot_cost / tot_q)
         sup_list = self.world.suppliers.values() if isinstance(self.world.suppliers, dict) else self.world.suppliers
@@ -553,7 +557,7 @@ class BeamTradingStrategy:
             for sup in sup_list
             if (int(sup.get("capacityPerTick", 0)) - int(sup.get("usedCapacity", 0)) - int(sup.get("queuedQuantity", 0))) > 0
         ]
-        return max(base_floor, min(avail_prices)) if avail_prices else base_floor
+        return max(base_floor, min(avail_prices) * 1.07) if avail_prices else base_floor * 1.07
 
     def _build_sim_params(self, marginal_cost: float | None = None) -> SimParams:
         return SimParams(
@@ -743,7 +747,7 @@ class BeamTradingStrategy:
         ticks_left: int = 10,
         extra_next_deliv: int = 0,
     ) -> List[int]:
-        est_unit_cost = params.lowest_supplier_price * 1.10
+        est_unit_cost = params.lowest_supplier_price
         min_p = (
             max(1, int(math.ceil(est_unit_cost)) + 2)
             if ticks_left > 12
@@ -889,11 +893,7 @@ class BeamTradingStrategy:
         is_liquidation = ticks_left <= 12
         eval_params = SimParams(
             reservation_price=params.reservation_price,
-            lowest_supplier_price=(
-                float(self.world.lowest_supplier_price)
-                if is_liquidation
-                else params.lowest_supplier_price * 1.10
-            ),
+            lowest_supplier_price=float(self.world.lowest_supplier_price),
             demand_per_customer=params.demand_per_customer,
             fulfillment_target=params.fulfillment_target,
             fulfillment_reward_scale=params.fulfillment_reward_scale,
@@ -909,9 +909,13 @@ class BeamTradingStrategy:
             sum_r = z.rival_rating_sum + initial.rating
             if sum_r > 0:
                 customers_per_rating += z.population * z.rival_rating_sum / (sum_r * sum_r)
-        unit_margin = max(2.0, (params.reservation_price - params.lowest_supplier_price * 1.1) * 0.5)
+        unit_margin = max(2.0, (params.reservation_price - params.lowest_supplier_price) * 0.5)
 
         beam: List[Tuple[float, SimStoreState, int | None]] = [(0.0, initial, None)]
+        stocked_ratio = initial.inventory / max(1, initial.shelf_capacity)
+        extreme_low_stock_scarcity = (
+            self.world.supply_demand_ratio() < 0.65 and stocked_ratio < 0.15
+        )
 
         for depth in range(horizon):
             next_beam: List[Tuple[float, SimStoreState, int | None]] = []
@@ -939,17 +943,18 @@ class BeamTradingStrategy:
                         nxt = simulate_store_tick(st, zones, p, params, extra_delivery=extra_deliv)
                         nw = store_net_worth(nxt, eval_params)
                         tv = 0.0
-                        if not is_liquidation and p >= params.lowest_supplier_price * 1.10 + 2.0:
+                        if not is_liquidation and p >= params.lowest_supplier_price + 2.0:
                             tv = rating_terminal_value(
                                 nxt.rating - initial.rating,
                                 customers_per_rating,
                                 params.demand_per_customer,
-                                min(unit_margin, max(0.0, p - params.lowest_supplier_price * 1.10)),
+                                min(unit_margin, max(0.0, p - params.lowest_supplier_price)),
                                 ticks_left,
                                 horizon=1,
                                 cash_survival=cash_survival,
                                 current_rating=initial.rating,
-                                stocked_ratio=initial.inventory / max(1, initial.shelf_capacity),
+                                stocked_ratio=stocked_ratio,
+                                extreme_low_stock_scarcity=extreme_low_stock_scarcity,
                             )
                         coarse.append((nw + tv, nxt, p))
                     coarse.sort(key=lambda x: x[0], reverse=True)
@@ -965,17 +970,18 @@ class BeamTradingStrategy:
                     nxt = simulate_store_tick(st, zones, p, params, extra_delivery=extra_deliv)
                     nw = store_net_worth(nxt, eval_params)
                     tv = 0.0
-                    if not is_liquidation and p >= params.lowest_supplier_price * 1.10 + 2.0:
+                    if not is_liquidation and p >= params.lowest_supplier_price + 2.0:
                         tv = rating_terminal_value(
                             nxt.rating - initial.rating,
                             customers_per_rating,
                             params.demand_per_customer,
-                            min(unit_margin, max(0.0, p - params.lowest_supplier_price * 1.10)),
+                            min(unit_margin, max(0.0, p - params.lowest_supplier_price)),
                             ticks_left,
                             horizon=depth + 1,
                             cash_survival=cash_survival,
                             current_rating=initial.rating,
-                            stocked_ratio=initial.inventory / max(1, initial.shelf_capacity),
+                            stocked_ratio=stocked_ratio,
+                            extreme_low_stock_scarcity=extreme_low_stock_scarcity,
                         )
                     next_beam.append((nw + tv, nxt, p if fp is None else fp))
 

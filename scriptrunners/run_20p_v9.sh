@@ -82,10 +82,10 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 # 20 bots (40 stores):
-#   Dragon (3): v9, v8, v7
+#   Dragon (4): v17, v9, v8, v7
 #   Benjamin (4): v9, v8, v7, v10
 #   Cockson (3): v8, v9, v10
-#   Personas (10): dragon/trainer/personas
+#   Personas (9): dragon/trainer/personas
 TEAM_LIST=(
   "benjamin-v9"
   "benjamin-v8"
@@ -100,20 +100,20 @@ TEAM_LIST=(
   "p-allin-top"
   "p-ultra-sniper"
   "p-supply-hog"
-  "p-price-warrior"
   "p-patient-top"
   "p-overbidder"
   "p-early-grabber"
   "p-lean-supply"
   "p-long-horizon"
   "p-two-mid"
+  "dragon-v17"
 )
 TEAM_NAMES_CSV="$(IFS=,; echo "${TEAM_LIST[*]}")"
 NUM_PLAYERS="${#TEAM_LIST[@]}"
 
 echo "================================================================"
 echo " 20-Bot v9 Match (40 Stores)"
-echo " Roster: Benjamin(v9,v8,v7,v10) | Cockson(v8,v9,v10) | Dragon(v9,v8,v7) | 10 Personas"
+echo " Roster: Benjamin(v9,v8,v7,v10) | Cockson(v8,v9,v10) | Dragon(v17,v9,v8,v7) | 9 Personas"
 echo " Config: AUCTION=${AUCTION_SEC}s | COOLDOWN=${BID_COOLDOWN_MS}ms | TICKS=${TICKS} | TICK_MS=${TICK_MS}ms"
 echo " Map:    source=${MAP_SOURCE} | seed=${SEED}"
 echo " Log:    ${LOG_FILE}"
@@ -202,17 +202,17 @@ launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --serve
 launch_bot "cockson-v9" "$PYTHON" -u "$ROOT_DIR/Cockson/v9/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}" --playing-ticks "$TICKS"
 launch_bot "cockson-v10" "$PYTHON" -u "$ROOT_DIR/Cockson/v10/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}" --playing-ticks "$TICKS" --memory "$ROOT_DIR/Cockson/v10/memorie_cockson.json"
 
-# Dragon (v9, v8, v7)
+# Dragon (v17, v9, v8, v7)
 launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v9.json"
 launch_bot "dragon-v8" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v8/bot.py" --server "$SERVER" --api-key="${KEYS[8]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v8.json"
 launch_bot "dragon-v7" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v7/bot.py" --server "$SERVER" --api-key="${KEYS[9]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v7.json"
+launch_bot "dragon-v17" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v17/bot.py" --server "$SERVER" --api-key="${KEYS[19]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v17.json"
 
-# 10 Dragon Trainer Personas
+# 9 Dragon Trainer Personas
 PERSONAS=(
   "allin-top"
   "ultra-sniper"
   "supply-hog"
-  "price-warrior"
   "patient-top"
   "overbidder"
   "early-grabber"

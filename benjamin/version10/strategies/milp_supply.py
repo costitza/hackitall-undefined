@@ -559,7 +559,7 @@ class RecedingHorizonSupplyPlanner:
         #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
         buf_targets = [
-            min(0.35 * shelf_caps[i], 0.65 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
+            min(0.22 * shelf_caps[i], 0.45 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
             for i in range(S)
         ]
         short_penalty = max(2.0, 0.25 * max(1.0, res_price - lowest_sup))

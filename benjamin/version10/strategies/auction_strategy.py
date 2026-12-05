@@ -228,15 +228,20 @@ class AuctionStrategy:
         snipe_trigger_ms = max(60.0, snipe_trigger_ms)
 
         rem_caps = sorted((npv_caps.get(st.get("id"), 0) for st in unowned_stores), reverse=True)
-        # Slot 1 filter: Top 18% initially; relax to Top 35% after 40% of rounds if still 0 stores
-        slot1_frac = 0.18 if rounds_elapsed_frac < 0.40 else 0.35
+        # Slot 1 filter: Top 20% initially; relax progressively so we never miss the Hub window
+        if rounds_elapsed_frac < 0.35:
+            slot1_frac = 0.20
+        elif rounds_elapsed_frac < 0.60:
+            slot1_frac = 0.40
+        else:
+            slot1_frac = 0.75
         slot1_cut = 0
         if rem_caps and not have_one:
             k_idx = min(len(rem_caps) - 1, max(0, int(len(rem_caps) * slot1_frac) - 1))
             slot1_cut = rem_caps[k_idx]
 
-        # Anti-DNQ: <= 6 rounds remaining and 0 stores owned
-        anti_dnq = (len(owned) + leading_open == 0) and (unowned_count <= 6)
+        # Anti-DNQ: <= 8 rounds remaining and 0 stores owned
+        anti_dnq = (len(owned) + leading_open == 0) and (unowned_count <= 8)
 
         candidates = sorted(
             self.world.open_auctions.values(),
@@ -271,17 +276,22 @@ class AuctionStrategy:
                 # Emergency anti-DNQ: bid up to 60% of cash on any remaining store
                 max_bid = min(self.world.balance - committed, int(self.world.balance * 0.60))
             elif have_one:
-                # Slot 2: stay patient early (<35% rounds) for cheap 4k bargains,
-                # then use full min(store_cap, cash_avail) so we don't miss Slot 2 in 2-store-per-team maps.
-                if rounds_elapsed_frac < 0.35 and unowned_count > 10:
+                # If Slot 1 was a cheap bargain (<20k spent), allow Slot 2 to bid full Hub value;
+                # if we already bought an expensive Hub, keep Slot 2 patient early for 4k bargains.
+                spent_so_far = max(0, start_cash - (self.world.balance - committed))
+                if spent_so_far > 20_000 and rounds_elapsed_frac < 0.35 and unowned_count > 10:
                     max_bid = min(store_cap, cash_avail, 4_000)
                 else:
                     max_bid = min(store_cap, cash_avail)
             else:
-                # Slot 1 (Hub Target)
+                # Slot 1 (Hub Target), plus late-round free-store bargain grab when high == 0
                 if slot1_cut > 0 and store_cap < slot1_cut:
-                    continue
-                max_bid = min(store_cap, cash_avail)
+                    if high == 0 and ms_rem <= snipe_trigger_ms + 350 and store_cap >= 1_000:
+                        max_bid = min(store_cap, cash_avail, 1_500)
+                    else:
+                        continue
+                else:
+                    max_bid = min(store_cap, cash_avail)
 
             if max_rival_cash is not None and max_rival_cash > 0:
                 max_bid = min(max_bid, max_rival_cash + 1)
