@@ -541,12 +541,21 @@ class RecedingHorizonSupplyPlanner:
         #   r_cash  (H rows, t=1..H)
         #   r_bal   (S * H rows)
         #   r_ovf   (S * H rows)
+        #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
+        ticks_left = max(0, int(world.playing_ticks) - cur_tick)
+        buf_targets = [
+            min(0.30 * shelf_caps[i], 0.45 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
+            for i in range(S)
+        ]
+        short_penalty = max(0.5, 0.08 * max(1.0, res_price - lowest_sup))
+
         r_cash0 = 0
         r_cash = 1
         r_bal = 1 + H
         r_ovf = r_bal + S * H
-        r_sup = r_ovf + S * H
+        r_buf = r_ovf + S * H
+        r_sup = r_buf + S * H
         n_rows = r_sup + SUP * H
 
         cols_start = [0]
@@ -579,18 +588,36 @@ class RecedingHorizonSupplyPlanner:
         for s_idx in range(S):
             bal_base = r_bal + s_idx * H
             ovf_base = r_ovf + s_idx * H
+            buf_base = r_buf + s_idx * H
             scap = shelf_caps[s_idx]
             for t_idx in range(H):
-                col_cost.append(lowest_sup if t_idx == H - 1 else 0.0)
+                # Tiny holding cost for t_idx < H-1 prevents hoarding 500/600 on one shelf;
+                # terminal inventory keeps liquidation value lowest_sup.
+                inv_val = lowest_sup if t_idx == H - 1 else -0.02
+                col_cost.append(inv_val)
                 col_lb.append(0.0)
                 col_ub.append(scap)
                 rows.append(bal_base + t_idx)
+                vals.append(1.0)
+                rows.append(buf_base + t_idx)
                 vals.append(1.0)
                 if t_idx + 1 < H:
                     rows.append(bal_base + t_idx + 1)
                     vals.append(-1.0)
                     rows.append(ovf_base + t_idx + 1)
                     vals.append(1.0)
+                cols_start.append(len(rows))
+
+        # 2b. short[s, t_idx] (safety-stock shortfall slack)
+        for s_idx in range(S):
+            buf_base = r_buf + s_idx * H
+            bt = buf_targets[s_idx]
+            for t_idx in range(H):
+                col_cost.append(-short_penalty)
+                col_lb.append(0.0)
+                col_ub.append(bt if (1 <= t_idx < H - 1 and bt > 0.0) else 0.0)
+                rows.append(buf_base + t_idx)
+                vals.append(1.0)
                 cols_start.append(len(rows))
 
         # 3. ovf[s, t_idx]
@@ -645,7 +672,9 @@ class RecedingHorizonSupplyPlanner:
                         vals.extend([1.0] * n_cap)
 
                         term_rem = (tau + dur + 1 - H) if (tau + dur > H) else 0
-                        col_cost.append(term_rem * p_u * cancel_refund_rate)
+                        # Slight preference for acting at tau=0 rather than procrastinating to tau>=1
+                        tau_bias = -0.02 * tau
+                        col_cost.append(term_rem * p_u * cancel_refund_rate + tau_bias)
                         col_lb.append(0.0)
                         col_ub.append(float(min(scap, cap_act)))
                         cols_start.append(len(rows))
@@ -678,13 +707,17 @@ class RecedingHorizonSupplyPlanner:
             ex_arr = existing_deliv[sid]
             bal_base = r_bal + s_idx * H
             ovf_base = r_ovf + s_idx * H
+            buf_base = r_buf + s_idx * H
             scap = shelf_caps[s_idx]
             inv0 = init_invs[s_idx]
+            bt = buf_targets[s_idx]
 
             rl[bal_base] = inv0 + ex_arr[1]
             ru[bal_base] = inv0 + ex_arr[1]
             rl[ovf_base] = -highspy.kHighsInf
             ru[ovf_base] = scap - inv0 - ex_arr[1]
+            rl[buf_base] = -highspy.kHighsInf
+            ru[buf_base] = highspy.kHighsInf
 
             for t_idx in range(1, H):
                 t = t_idx + 1
@@ -692,6 +725,8 @@ class RecedingHorizonSupplyPlanner:
                 ru[bal_base + t_idx] = float(ex_arr[t])
                 rl[ovf_base + t_idx] = -highspy.kHighsInf
                 ru[ovf_base + t_idx] = scap - float(ex_arr[t])
+                rl[buf_base + t_idx] = bt if (t_idx < H - 1 and bt > 0.0) else -highspy.kHighsInf
+                ru[buf_base + t_idx] = highspy.kHighsInf
 
         for u_idx, sup in enumerate(sup_profiles):
             sup_base = r_sup + u_idx * H
@@ -732,7 +767,8 @@ class RecedingHorizonSupplyPlanner:
 
         # Separate LP future deliveries (tau >= 1) and t=0 continuous decisions
         future_lp_deliv = [[0.0] * (H + 1) for _ in range(S)]
-        t0_cands = []
+        # Aggregate t=0 LP decisions by (s_idx, u_idx) -> pick dominant duration when split
+        t0_by_su: dict[tuple[int, int], list[tuple[int, float]]] = {}
         lp_t0_spend = 0.0
 
         for col_idx, s_idx, u_idx, dur, tau in x_meta:
@@ -742,13 +778,25 @@ class RecedingHorizonSupplyPlanner:
             if tau == 0:
                 p_u = sup_profiles[u_idx]["offered_price"]
                 lp_t0_spend += val * p_u * dur
-                if val >= 0.5:
-                    t0_cands.append((s_idx, u_idx, dur, val))
+                t0_by_su.setdefault((s_idx, u_idx), []).append((dur, val))
             else:
                 end_t = H if tau + dur >= H else tau + dur
                 arr = future_lp_deliv[s_idx]
                 for t in range(tau + 2, end_t + 1):
                     arr[t] += val
+
+        t0_cands = []
+        for (s_idx, u_idx), dur_vals in t0_by_su.items():
+            tot_val = sum(v for _, v in dur_vals)
+            if tot_val < 0.35:
+                continue
+            if len(dur_vals) == 1:
+                dur, val = dur_vals[0]
+                t0_cands.append((s_idx, u_idx, dur, val))
+            else:
+                # Consolidate split durations into the dominant duration when total is small
+                best_dur, _ = max(dur_vals, key=lambda dv: dv[1])
+                t0_cands.append((s_idx, u_idx, best_dur, tot_val))
 
         # Feasible integer rounding for t=0 orders
         # Start with floor, then greedily round up largest fractional remainders within all caps.
@@ -770,7 +818,7 @@ class RecedingHorizonSupplyPlanner:
                 end_t = min(H, dur)
                 for t in range(2, end_t + 1):
                     store_deliv_t0[s_idx][t] += q_floor
-            if frac >= 0.5:
+            if frac >= 0.35:
                 # Prioritize higher demand/margin store & larger fractional part
                 frac_list.append((frac, seg_caps_all[s_idx][0], -p_u, s_idx, u_idx, dur))
 
@@ -811,10 +859,10 @@ class RecedingHorizonSupplyPlanner:
             for t in range(2, end_t + 1):
                 store_deliv_t0[s_idx][t] += 1
 
-        # Build final filtered PlannedOrder list (qty >= 2, profitable, within contract limit)
+        # Build final filtered PlannedOrder list (qty >= 1, profitable, within contract limit)
         raw_orders: list[tuple[float, PlannedOrder, int]] = []
         for (s_idx, u_idx, dur), q_int in qty_ints.items():
-            if q_int < 2:
+            if q_int < 1:
                 continue
             p_u = sup_profiles[u_idx]["offered_price"]
             eff_deliv_cost = p_u * dur / max(1, dur - 1)

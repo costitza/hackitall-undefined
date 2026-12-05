@@ -82,17 +82,17 @@ trap cleanup EXIT INT TERM
 
 # 20 bots (40 stores):
 #   Dragon (3): v9, v8, v7
-#   Benjamin (4): v9, v8, v7, v6
-#   Cockson (3): v8, v7, v6
+#   Benjamin (4): v9, v8, v7, v10
+#   Cockson (3): v8, v9, v10
 #   Personas (10): dragon/trainer/personas
 TEAM_LIST=(
   "benjamin-v9"
   "benjamin-v8"
   "benjamin-v7"
-  "benjamin-v6"
+  "benjamin-v10"
   "cockson-v8"
-  "cockson-v7"
-  "cockson-v6"
+  "cockson-v9"
+  "cockson-v10"
   "dragon-v9"
   "dragon-v8"
   "dragon-v7"
@@ -112,7 +112,7 @@ NUM_PLAYERS="${#TEAM_LIST[@]}"
 
 echo "================================================================"
 echo " 20-Bot v9 Match (40 Stores)"
-echo " Roster: Benjamin(v9,v8,v7,v6) | Cockson(v8,v7,v6) | Dragon(v9,v8,v7) | 10 Personas"
+echo " Roster: Benjamin(v9,v8,v7,v10) | Cockson(v8,v9,v10) | Dragon(v9,v8,v7) | 10 Personas"
 echo " Config: AUCTION=${AUCTION_SEC}s | COOLDOWN=${BID_COOLDOWN_MS}ms | TICKS=${TICKS} | TICK_MS=${TICK_MS}ms"
 echo " Map:    source=${MAP_SOURCE} | seed=${SEED}"
 echo " Log:    ${LOG_FILE}"
@@ -196,10 +196,10 @@ launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --serv
 launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --server "$SERVER" --api-key="${KEYS[2]}" --name "${TEAM_LIST[2]}"
 launch_bot "benjamin-v10" "$PYTHON" -u "$ROOT_DIR/benjamin/version10/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" --playing-ticks "$TICKS"
 
-# Cockson (v8, v7, v6)
+# Cockson (v10, v9, v8)
 launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}"
-launch_bot "cockson-v7" "$PYTHON" -u "$ROOT_DIR/Cockson/v7/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}"
-launch_bot "cockson-v6" "$PYTHON" -u "$ROOT_DIR/Cockson/v6/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}"
+launch_bot "cockson-v9" "$PYTHON" -u "$ROOT_DIR/Cockson/v9/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}"
+launch_bot "cockson-v10" "$PYTHON" -u "$ROOT_DIR/Cockson/v10/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}" --playing-ticks "$TICKS" --memory "$ROOT_DIR/Cockson/v10/memorie_cockson.json"
 
 # Dragon (v9, v8, v7)
 launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS"

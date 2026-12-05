@@ -94,8 +94,8 @@ class SupplyManager:
                         self.world.playing_ticks = max(self.world.playing_ticks, int(round(max_dur / frac)))
 
         supply_ratio = self._supply_demand_ratio()
-        is_scarcity = supply_ratio < 1.05
-        is_abundance = supply_ratio >= 1.25
+        is_scarcity = supply_ratio < 0.85
+        is_abundance = supply_ratio >= 1.05
 
         # Learn supplier queue-stuck rates
         for cid, c in self.world.contracts.items():
@@ -192,11 +192,18 @@ class SupplyManager:
                 for c in st_contracts
                 if int(c.get("endTick") or 0) >= self.world.tick + 2
             )
-            # Target rate ~ 0.60 * max_demand (roughly demand at midpoint price) with buffer
-            buf = 1.35 if inv <= shelf * 0.10 else 1.15
-            target_rate = min(shelf, max(8, int(math.ceil(est_dem * 0.60 * buf))))
-            shelf_room = max(0, int(shelf * 0.94) - inv - pipe_t2)
-            need = min(target_rate - pipe_t2, shelf_room)
+            # Contracts ending at tick+2 deliver only once more; exclude them from ongoing rate so we renew smoothly
+            pipe_ongoing = sum(
+                int(c.get("quantityPerTick") or 0)
+                for c in st_contracts
+                if int(c.get("endTick") or 0) >= self.world.tick + 3
+            )
+            # Target rate ~ 0.55 * max_demand with buffer
+            buf = 1.35 if inv <= shelf * 0.15 else 1.15
+            target_rate = min(shelf, max(8, int(math.ceil(est_dem * 0.55 * buf))))
+            shelf_cap_frac = 0.78 if is_scarcity else 0.68
+            shelf_room = max(0, int(shelf * shelf_cap_frac) - inv - pipe_t2)
+            need = min(target_rate - pipe_ongoing, shelf_room)
 
             if ticks_left <= 2 * server_max_dur:
                 future_deliv = sum(
@@ -208,7 +215,7 @@ class SupplyManager:
                 max_sell = max(0, int(est_dem * 0.60 * max(0, ticks_left - 1) - future_deliv - inv))
                 need = min(need, max_sell)
 
-            if need < max(4, int(est_dem * 0.08)):
+            if need < max(3, int(est_dem * 0.05)):
                 continue
 
             share = demands[sid] / total_demand

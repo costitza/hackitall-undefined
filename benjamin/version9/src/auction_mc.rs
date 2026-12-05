@@ -249,8 +249,8 @@ pub fn solve_auction_mc(
     } else {
         ((lot_npv - ev_wait * option_discount) * cap_mult).round() as i64
     };
-    if have_one && elapsed_frac < 0.35 && unowned_count > 10 {
-        b_max = b_max.min(4_000);
+    if have_one && elapsed_frac < 0.25 && unowned_count > 10 {
+        b_max = b_max.min(8_000);
     }
     b_max = b_max.min(cash_avail);
 
@@ -266,14 +266,15 @@ pub fn solve_auction_mc(
 
     let high = lot.current_high_bid;
     let ms_rem = (lot.ends_at_epoch_ms - now_ms) as f64;
-    let snipe_trigger_ms = 100.0 + rtt_p90_ms;
+    let snipe_trigger_ms = 140.0 + rtt_p90_ms;
     let step = ((b_max as f64) * 0.04).round().clamp(150.0, 800.0) as i64;
 
     let offer_bid = if ms_rem <= snipe_trigger_ms {
+        let headroom = (b_max - high).max(0) as f64;
         let jump = if anti_dnq || (!have_one && b_max >= 50_000) {
-            ((high as f64) * 0.35).max(2500.0).min((b_max as f64) * 0.45)
+            (headroom * 0.85).max((high as f64) * 0.40).max(2500.0)
         } else {
-            ((high as f64) * 0.25).max(1200.0).min((b_max as f64) * 0.35)
+            (headroom * 0.65).max((high as f64) * 0.30).max(1200.0)
         } as i64;
         (high + jump.max(step)).min(b_max)
     } else {

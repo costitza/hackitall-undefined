@@ -26,12 +26,12 @@ fn concave_rating_weight(rating: f64, ticks_left: i32, cash_survival: bool) -> f
     if cash_survival {
         return 0.15;
     }
-    if rating < 2.5 {
-        1.20
+    if rating < 2.2 {
+        1.10
     } else if rating < 4.3 {
-        0.85
+        0.65
     } else if rating < 4.75 {
-        0.40
+        0.35
     } else {
         // Near ceiling: harvest margin instead of over-investing in 4.98 rating
         0.10
@@ -309,9 +309,13 @@ pub fn solve_joint_plan(
                     &zone_spy_map,
                     &world.params,
                 );
-                let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
-                let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
-                let tv = (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
+                let tv = if (p as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+                    let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
+                    let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
+                    (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w
+                } else {
+                    0.0
+                };
                 let inv_v = (inv_e * world.params.lowest_supplier_price) as f64;
                 (rev as f64 + inv_v + tv, p)
             })
@@ -367,9 +371,11 @@ pub fn solve_joint_plan(
             sim_cash += rev;
             next_invs.push(inv_e);
             next_rats.push(new_r);
-            let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
-            let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
-            tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
+            if (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+                let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
+                let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
+                tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
+            }
         }
         nodes_evaluated += 1;
 
@@ -500,9 +506,11 @@ pub fn solve_joint_plan(
                         sim_cash += rev;
                         next_invs.push(inv_e);
                         next_rats.push(new_r);
-                        let r_w = concave_rating_weight(node.ratings[si], rem_ticks, cash_survival);
-                        let eff_h = ((rem_ticks - 1).max(0).min(140)) as f64;
-                        tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
+                        if (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+                            let r_w = concave_rating_weight(node.ratings[si], rem_ticks, cash_survival);
+                            let eff_h = ((rem_ticks - 1).max(0).min(140)) as f64;
+                            tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
+                        }
                     }
                     let inv_val: i64 = next_invs.iter().map(|&iv| iv * world.params.lowest_supplier_price).sum();
                     let c_val: i64 = node
