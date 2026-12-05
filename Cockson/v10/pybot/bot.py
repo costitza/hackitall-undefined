@@ -64,6 +64,9 @@ def main():
     if args.v8 or args.v7:
         cfg.auction_v9 = cfg.price_eff = False   # v8: fără planul de licitație și fără efectul învățat al prețului
         cfg.v8_cash_floor = True
+        cfg.price_soldout = False
+        cfg.premium_free_frac = 1.0
+        cfg.v9_reserve_second = cfg.v9_reserve
     if args.v7:
         cfg.econ_auction = cfg.econ_cancel = cfg.econ_supply = False
         cfg.great_reserve = cfg.target_reserve       # v7: fără excepția pentru ținta excepțională

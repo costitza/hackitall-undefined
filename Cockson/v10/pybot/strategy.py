@@ -137,6 +137,10 @@ class Config:
     # cash păstrat după ambele magazine. 85475: Dragon allin-top a câștigat meci1 rămânând cu ~7k (91k + 2k),
     # Cockson a condus la t100 în meci2 cu 10,8k; cu 12k nu ajungeam la 88-90k pe magazinele de top.
     v9_reserve: int = 8000
+    v9_reserve_second: int = 3000      # rezerva când avem deja un magazin: al doilea valorează mult mai mult decât cash-ul
+    premium_free_frac: float = 0.5     # furnizor cu peste atâta capacitate liberă: fără prima de bază (n-are coadă)
+    price_soldout: bool = True         # raftul s-a golit tick-ul trecut: nu mai coborâm prețul pentru rating
+    v9_mem_reserve: bool = False       # memoria NU mai ridică rezerva (în 40538 ne-a costat al doilea magazin)
     v9_options: int = 40               # câte magazine viitoare intră în valoarea așteptării
     v9_order_surplus: bool = True      # ordinea încercărilor: după surplus (True) sau după câștigul așteptat
     v9_fallback_q: float = 0.75        # dacă ratăm tot, rămânem cu un magazin de pe poziția asta (din cele rămase)
@@ -204,7 +208,7 @@ class Strategy:
         self.last_choice: float | None = None    # media zonei folosită la ultimul choose_price (None = fără efect)
         if cfg.memory_path:
             b = self.mem.blocat_start()
-            if b is not None:
+            if b is not None and cfg.v9_mem_reserve:
                 # rezerva de după licitație se ajustează după cât am stat fără marfă la start în meciurile trecute
                 old = cfg.v9_reserve
                 cfg.v9_reserve = int(min(20000, max(8000, cfg.v9_reserve + 400 * (b - 3))))
@@ -869,7 +873,12 @@ class Strategy:
 
     def v9_spendable(self, budget: float) -> float:
         """Cât putem oferi din buget: păstrăm rezerva de marfă, dar un magazin aproape gratis rămâne posibil."""
-        return max(budget - self.cfg.v9_reserve, self.cfg.cheap_second_frac * budget, 0.0)
+        reserve = self.cfg.v9_reserve
+        if self.s.my_stores():
+            # Avem deja un magazin: rămânem la unul singur doar dacă pierdem toate rundele rămase, ceea ce costă
+            # sute de mii; câteva mii mai puțin cash de marfă la start costă puțin (se recuperează în câteva tick-uri).
+            reserve = min(reserve, self.cfg.v9_reserve_second)
+        return max(budget - reserve, self.cfg.cheap_second_frac * budget, 0.0)
 
     def v9_p1(self, lim: float, cands: list, excl: frozenset, ceiling: float, fb: float, start: float):
         """Valoarea așteptată a unui loc liber dacă oferim cel mult `lim` pe magazinele care urmează.
@@ -1383,6 +1392,12 @@ class Strategy:
         cfg, N = self.cfg, self.s.tick
         cheap = sup["pricePerUnit"] <= self.min_listed() + 1
         prem = cfg.base_premium if cheap else 0
+        cap = sup.get("capacityPerTick") or 0
+        free = cap - (sup.get("usedCapacity") or 0) - (sup.get("queuedQuantity") or 0)
+        if prem and cfg.premium_free_frac < 1 and N > 1 and cap > 0 and free >= cfg.premium_free_frac * cap:
+            # Coada se activează după preț doar când capacitatea nu ajunge. Cu jumătate liberă nimeni nu ne
+            # trece înainte: prima de bază ar fi bani dați degeaba (40538: +1 la 15-16, ~6% din costul mărfii).
+            prem = 0
         if cheap and N <= 1:
             # La start toți se înghesuie la cei mai ieftini. Merită să plătim până aproape de prețul
             # alternativei (al treilea cel mai ieftin furnizor), ca să nu rămânem în coadă.
@@ -1436,8 +1451,12 @@ class Strategy:
             # mari încasări. Altfel modelul de rating poate alege să nu vândă deloc (orice preț strică ratingul)
             # și rămânem blocați fără venit (meci3, Cockson 1: 140 de tick-uri la preț 66 cu marfă pe raft).
             self.last_choice = None
+            # Raftul s-a golit tick-ul trecut (am vândut tot): marfa, nu prețul, ne limitează vânzările. Un preț mai
+            # mic nu vinde nicio unitate în plus, doar le vinde mai ieftin (meci2 40538: 49 -> 40 în 14 tick-uri,
+            # rating +0,02). Punem prețul la care cererea egalează stocul, care e și cel mai bun pentru onorare.
+            sold_out = cfg.price_soldout and inv == 0 and (self.sold.get(sid) or 0) > 0
             p = self.choose_price(sid, name, pool, R, unit_value, stock_next, ticks_left,
-                                  ignore_rating=sid in getattr(self, "cash_blocked", ()))
+                                  ignore_rating=sold_out or sid in getattr(self, "cash_blocked", ()))
             avg = self.last_choice
             if avg:
                 self.exp_set[sid] = (avg - p) / avg     # abaterea pe care o comparăm apoi cu efectul realizat
