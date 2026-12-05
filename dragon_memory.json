@@ -1,53 +1,57 @@
 {
-  "price_ratio": 0.20125316455696202,
-  "rounds": 30,
+  "price_ratio": 0.12526582278481013,
+  "rounds": 32,
   "rival_target_bids": {
     "benjamin-v5-2": 27589,
-    "benjamin-v5": 29039,
+    "benjamin-v5": 60000,
     "cockson-OG-2": 29244,
     "cockson-v6-2": 23573,
     "cockson-v3": 81112,
     "dragon-v6-2": 66012,
     "benjamin-v6-2": 19043,
-    "cockson-OG": 28411,
+    "cockson-OG": 30542,
     "cockson-v3-2": 27284,
-    "dragon-v8": 71717,
+    "dragon-v8": 81675,
     "dragon-v6": 80107,
     "benjamin-v6": 72160,
     "cockson-v5-2": 70719,
     "dragon-v7": 80387,
-    "benjamin-v8": 20500,
+    "benjamin-v8": 82000,
     "benjamin-v4": 45000,
-    "cockson-v4": 25697,
+    "cockson-v4": 29653,
     "cockson-v5": 73791,
-    "cockson-v6": 75880
+    "cockson-v6": 76588,
+    "dragon-v4": 66935,
+    "benjamin-v7": 13804,
+    "cockson-v7": 78000,
+    "dragon-v5": 72867
   },
-  "time": 1796461714.2929072,
+  "time": 1796464832.4104877,
   "server": "http://127.0.0.1:8080",
   "accounting": {
-    "units": 142593,
-    "revenue": 5145782,
+    "units": 67689,
+    "revenue": 2556589,
     "discarded": 0,
-    "goods_spent": 3347157,
-    "cancel_loss": 45458.4,
-    "stockout_ticks": 3,
+    "goods_spent": 1614347,
+    "cancel_loss": 11659.200000000003,
+    "stockout_ticks": 2,
     "store_ticks": 1000,
-    "min_listed": 16,
+    "min_listed": 18,
     "stores": 2,
-    "score": 2022897
+    "score": 1020712
   },
   "tuned": {
     "supply_buffer": 0.15,
     "ladder_base_frac": 0.75,
-    "expensive_margin_min": 1.4000000000000001,
-    "poor_wait": 3,
-    "keep_frac": 0.75,
+    "expensive_margin_min": 1.6,
+    "poor_wait": 4,
+    "keep_frac": 0.65,
     "grab_frac": 0.06
   },
   "history": [
     {
-      "time": 1796461714.2929044,
-      "score": 2022897
+      "time": 1796464832.4104853,
+      "score": 1020712
     }
   ]
 }
