@@ -198,21 +198,40 @@ class SupplyManager:
                 for c in st_contracts
                 if int(c.get("endTick") or 0) >= self.world.tick + 3
             )
-            # Target rate ~ 0.55 * max_demand with buffer
-            buf = 1.35 if inv <= shelf * 0.15 else 1.15
-            target_rate = min(shelf, max(8, int(math.ceil(est_dem * 0.55 * buf))))
-            shelf_cap_frac = 0.78 if is_scarcity else 0.68
+            # Taper target rate as shelf inventory builds so we don't overfill and dump prices
+            if inv <= shelf * 0.12:
+                buf = 1.18
+            elif inv <= shelf * 0.25:
+                buf = 1.00
+            else:
+                buf = 0.85
+            target_rate = min(shelf, max(8, int(math.ceil(est_dem * 0.46 * buf))))
+            shelf_cap_frac = 0.65 if is_scarcity else 0.45
             shelf_room = max(0, int(shelf * shelf_cap_frac) - inv - pipe_t2)
             need = min(target_rate - pipe_ongoing, shelf_room)
 
-            if ticks_left <= 2 * server_max_dur:
+            if ticks_left <= 12:
                 future_deliv = sum(
                     int(c.get("quantityPerTick") or 0)
                     * max(0, min(int(c.get("endTick") or 0), self.world.tick + ticks_left) - (self.world.tick + 1))
                     for c in st_contracts
                     if int(c.get("endTick") or 0) >= self.world.tick + 2
                 )
-                max_sell = max(0, int(est_dem * 0.60 * max(0, ticks_left - 1) - future_deliv - inv))
+                # Final 12 ticks: never buy unless inv + existing deliveries fall clearly short of remaining sales
+                if ticks_left <= 5:
+                    need = 0
+                else:
+                    max_sell = max(0, int(est_dem * 0.45 * max(0, ticks_left - 2) - future_deliv - inv))
+                    per_tick_cap = max(0, int(math.ceil(max_sell / max(1, ticks_left - 1))))
+                    need = min(need, per_tick_cap)
+            elif ticks_left <= 2 * server_max_dur:
+                future_deliv = sum(
+                    int(c.get("quantityPerTick") or 0)
+                    * max(0, min(int(c.get("endTick") or 0), self.world.tick + ticks_left) - (self.world.tick + 1))
+                    for c in st_contracts
+                    if int(c.get("endTick") or 0) >= self.world.tick + 2
+                )
+                max_sell = max(0, int(est_dem * 0.55 * max(0, ticks_left - 1) - future_deliv - inv))
                 need = min(need, max_sell)
 
             if need < max(3, int(est_dem * 0.05)):
@@ -221,10 +240,12 @@ class SupplyManager:
             share = demands[sid] / total_demand
             store_budget = min(self.world.balance, int(round(total_cash * share)) if len(owned_sorted) > 1 else self.world.balance)
 
-            if is_scarcity or expiry_wave_near:
+            if ticks_left <= 12:
+                dur = min(server_max_dur, max(2, ticks_left - 1))
+            elif is_scarcity or expiry_wave_near:
                 dur = server_max_dur if self.world.balance >= 60_000 else min(server_max_dur, 15)
             else:
-                dur = min(server_max_dur, 25 if self.world.balance >= 60_000 else 15)
+                dur = min(server_max_dur, 12 if self.world.balance >= 40_000 else 8)
 
             spent = self._order_supply(
                 sid,

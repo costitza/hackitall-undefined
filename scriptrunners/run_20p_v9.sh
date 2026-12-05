@@ -11,8 +11,9 @@ SERVER="${SERVER:-http://localhost:8080}"
 ADMIN_SECRET="${ADMIN_SECRET:-changeme-local}"
 LOG_DIR="$ROOT_DIR/scriptrunners/logs"
 MAP_DIR="$ROOT_DIR/scriptrunners/generated_maps"
+MEMORY_DIR="$ROOT_DIR/scriptrunners/memory"
 KEYS_FILE="$ROOT_DIR/scriptrunners/teams_20_v9.json"
-mkdir -p "$LOG_DIR" "$MAP_DIR"
+mkdir -p "$LOG_DIR" "$MAP_DIR" "$MEMORY_DIR"
 
 # Requested defaults: 10s auction, 500ms cooldown, 500 ticks, 1000ms (1s) per tick
 AUCTION_SEC=10
@@ -197,14 +198,14 @@ launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --se
 launch_bot "benjamin-v10" "$PYTHON" -u "$ROOT_DIR/benjamin/version10/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" --playing-ticks "$TICKS"
 
 # Cockson (v10, v9, v8)
-launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}"
-launch_bot "cockson-v9" "$PYTHON" -u "$ROOT_DIR/Cockson/v9/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}"
+launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}" --playing-ticks "$TICKS"
+launch_bot "cockson-v9" "$PYTHON" -u "$ROOT_DIR/Cockson/v9/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}" --playing-ticks "$TICKS"
 launch_bot "cockson-v10" "$PYTHON" -u "$ROOT_DIR/Cockson/v10/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}" --playing-ticks "$TICKS" --memory "$ROOT_DIR/Cockson/v10/memorie_cockson.json"
 
 # Dragon (v9, v8, v7)
-launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS"
-launch_bot "dragon-v8" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v8/bot.py" --server "$SERVER" --api-key="${KEYS[8]}"
-launch_bot "dragon-v7" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v7/bot.py" --server "$SERVER" --api-key="${KEYS[9]}"
+launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v9.json"
+launch_bot "dragon-v8" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v8/bot.py" --server "$SERVER" --api-key="${KEYS[8]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v8.json"
+launch_bot "dragon-v7" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v7/bot.py" --server "$SERVER" --api-key="${KEYS[9]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v7.json"
 
 # 10 Dragon Trainer Personas
 PERSONAS=(

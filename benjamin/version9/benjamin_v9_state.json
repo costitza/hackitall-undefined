@@ -1,7 +1,7 @@
 {
-  "auction_cap_mult": 1.18,
-  "observed_market_ratio": 0.4929,
-  "last_net_worth": 688021,
+  "auction_cap_mult": 1.24,
+  "observed_market_ratio": 0.6215,
+  "last_net_worth": 1116208,
   "last_stores_owned": 2,
   "backend": "rust"
 }

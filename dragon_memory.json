@@ -1,49 +1,30 @@
 {
-  "price_ratio": 0.364620253164557,
-  "rounds": 40,
-  "rival_target_bids": {
-    "benjamin-v9": 72517,
-    "p-long-horizon": 21730,
-    "dragon-v8": 81675,
-    "benjamin-v8": 79469,
-    "p-overbidder": 25715,
-    "benjamin-v10": 79469,
-    "benjamin-v7": 19749,
-    "p-lean-supply": 24231,
-    "cockson-v10": 88000,
-    "p-price-warrior": 13159,
-    "p-two-mid": 15212
-  },
-  "time": 1796484816.8061273,
   "server": "http://127.0.0.1:8080",
   "accounting": {
-    "units": 56143,
-    "revenue": 2237546,
+    "units": 225785,
+    "revenue": 8487421,
     "discarded": 0,
-    "goods_spent": 1331130,
-    "cancel_loss": 13452.000000000002,
-    "stockout_ticks": 2,
+    "goods_spent": 4745494,
+    "cancel_loss": 8198.400000000001,
+    "stockout_ticks": 5,
     "store_ticks": 1000,
-    "min_listed": 18,
+    "min_listed": 17,
     "stores": 2,
-    "score": 981867
+    "score": 3826606
   },
   "tuned": {
     "supply_buffer": 0.105,
     "ladder_base_frac": 0.65,
-    "expensive_margin_min": 1.4000000000000001,
+    "expensive_margin_min": 1.5000000000000002,
     "poor_wait": 3,
     "keep_frac": 0.75,
     "grab_frac": 0.06
   },
   "history": [
     {
-      "time": 1796484816.8055294,
-      "score": 1263359
-    },
-    {
-      "time": 1796484816.8061256,
-      "score": 981867
+      "time": 1796486245.1917214,
+      "score": 3826606
     }
-  ]
+  ],
+  "time": 1796486245.1917236
 }

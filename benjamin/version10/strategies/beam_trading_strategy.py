@@ -64,6 +64,7 @@ def rating_terminal_value(
     horizon: int = 5,
     cash_survival: bool = False,
     current_rating: float = 3.0,
+    stocked_ratio: float = 0.0,
 ) -> float:
     """
     Shadow value of rating gained by the end of the 5-tick Beam Search horizon.
@@ -77,6 +78,9 @@ def rating_terminal_value(
     elif current_rating < 2.2 and ticks_left > 25:
         # Recovering low rating is high-ROI over remaining game ticks
         weight = 1.15
+    elif current_rating < 4.2 and stocked_ratio >= 0.45 and ticks_left > 30:
+        # Shelf has plenty of unsold stock -> grow rating instead of stagnating above zone_avg
+        weight = 0.95
     else:
         weight = 0.65
     return (
@@ -123,9 +127,10 @@ class BeamTradingStrategy:
         self.prev_store_obs: dict[int, tuple[int, float, int, int]] = {}
         self.observed_zone_avg: dict[int, float] = {}
         self.idle_streak: dict[int, int] = {}
+        self.stockout_streak: dict[int, int] = {}
         self._optimistic_contracts: list[tuple[int, int, int, int, int, int]] = []
 
-    def _estimate_store_demand(self, st: dict) -> float:
+    def _estimate_uncapped_store_demand(self, st: dict) -> float:
         sid = st["id"]
         rating = float(st.get("rating", 3.0))
         zones = self._build_sim_zones(sid, rating)
@@ -134,7 +139,12 @@ class BeamTradingStrategy:
             sum_r = z.rival_rating_sum + rating
             if sum_r > 0:
                 dem += (z.population * (rating / sum_r)) * self.world.demand_per_customer
-        return max(1.0, min(float(st.get("shelfCapacity", 200)), dem if dem > 0 else 50.0))
+        if dem <= 0:
+            return max(1.0, float(st.get("shelfCapacity", 200)) * 0.85)
+        return max(1.0, dem)
+
+    def _estimate_store_demand(self, st: dict) -> float:
+        return min(float(st.get("shelfCapacity", 200)), self._estimate_uncapped_store_demand(st))
 
     def decide_and_act(self):
         owned = self.world.my_stores()
@@ -182,16 +192,16 @@ class BeamTradingStrategy:
                 rem_ticks_left = end_tick - self.world.tick
 
                 if is_scarcity:
-                    # In scarcity, still cancel a QUEUED contract if it's stuck >=2 ticks and we are cash/stock-starved
+                    # In scarcity, avoid churning 15t+ contracts after 2 ticks unless severely cash-starved
                     stuck_ticks = self.world.tick - submitted_tick
                     should_cancel = (rem_ticks_left <= 2 and self.world.balance < 15_000) or (
-                        stuck_ticks >= 2 and (self.world.balance < 12_000 or dur_ticks <= 15)
-                    )
+                        self.world.balance < 12_000 and stuck_ticks >= 2
+                    ) or (dur_ticks <= 12 and stuck_ticks >= 3)
                 else:
                     rem_after_now = max(0, rem_ticks_left)
                     worth_keeping = dur_ticks >= 12 and rem_after_now >= dur_ticks * 0.75
                     should_cancel = end_tick <= self.world.tick + 1 or (
-                        (self.world.tick - submitted_tick) >= 1 and not worth_keeping
+                        (self.world.tick - submitted_tick) >= 2 and not worth_keeping
                     )
 
                 if should_cancel:
@@ -274,6 +284,18 @@ class BeamTradingStrategy:
             store_contexts[sid] = (store_params, zones, eff_cost)
 
         # Pass 1: Joint Multi-Store Receding-Horizon MILP Supply Planning
+        store_max_demands: dict[int, float] = {}
+        for st in owned_sorted:
+            sid = st["id"]
+            if int(st.get("inventory", 0) or 0) <= 0 and self.world.tick >= 3:
+                self.stockout_streak[sid] = self.stockout_streak.get(sid, 0) + 1
+            else:
+                self.stockout_streak[sid] = 0
+            # Keep demand uncapped by shelfCapacity so MILP's P = R*(1 - Q/D) uses true market demand D
+            base_dem = self._estimate_uncapped_store_demand(st)
+            boost = 1.0 + 0.12 * min(4, self.stockout_streak.get(sid, 0))
+            store_max_demands[sid] = base_dem * boost
+
         planned_deliveries: dict[int, dict[int, int]] = {st["id"]: {} for st in owned_sorted}
         if ticks_left >= 2 and live_contracts < 220:
             plan_res = self.supply_planner.plan(
@@ -285,6 +307,7 @@ class BeamTradingStrategy:
                 stuck_rate=self.stuck_rate,
                 optimistic_contracts=self._optimistic_contracts,
                 live_contracts_count=live_contracts,
+                store_max_demands=store_max_demands,
             )
             planned_deliveries = {
                 st["id"]: dict(plan_res.planned_deliveries.get(st["id"], {})) for st in owned_sorted
@@ -926,6 +949,7 @@ class BeamTradingStrategy:
                                 horizon=1,
                                 cash_survival=cash_survival,
                                 current_rating=initial.rating,
+                                stocked_ratio=initial.inventory / max(1, initial.shelf_capacity),
                             )
                         coarse.append((nw + tv, nxt, p))
                     coarse.sort(key=lambda x: x[0], reverse=True)
@@ -950,6 +974,8 @@ class BeamTradingStrategy:
                             ticks_left,
                             horizon=depth + 1,
                             cash_survival=cash_survival,
+                            current_rating=initial.rating,
+                            stocked_ratio=initial.inventory / max(1, initial.shelf_capacity),
                         )
                     next_beam.append((nw + tv, nxt, p if fp is None else fp))
 
