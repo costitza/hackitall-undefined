@@ -6,7 +6,7 @@ LOG_DIR="$ROOT_DIR/scriptrunners/logs"
 mkdir -p "$LOG_DIR"
 
 TICKS=500
-TICK_MS=500
+TICK_MS=1000
 AUCTION_SEC=10
 BID_COOLDOWN_MS=500
 BASE_SEED="$(( (RANDOM % 9000) + 1000 ))"
@@ -23,7 +23,7 @@ while [[ $# -gt 0 ]]; do
     --server) SERVER="$2"; shift 2 ;;
     --admin-secret) ADMIN_SECRET="$2"; shift 2 ;;
     -h|--help)
-      echo "Usage: bash scriptrunners/run_tournament_6maps_competitors.sh [--seed N] [--ticks 500] [--tick-ms 500] [--auction-sec 10] [--bid-cooldown-ms 500]"
+      echo "Usage: bash scriptrunners/run_tournament_v9.sh [--seed N] [--ticks 500] [--tick-ms 1000] [--auction-sec 10] [--bid-cooldown-ms 500]"
       exit 0
       ;;
     *) echo "Unknown arg: $1" >&2; exit 1 ;;
@@ -31,24 +31,23 @@ while [[ $# -gt 0 ]]; do
 done
 
 TS="$(date +%Y%m%d_%H%M%S)"
-SUMMARY_FILE="$LOG_DIR/tournament_6maps_comp_${TS}_summary.txt"
-ln -sfn "$SUMMARY_FILE" "$LOG_DIR/tournament_6maps_comp_latest_summary.txt"
+SUMMARY_FILE="$LOG_DIR/tournament_v9_${TS}_summary.txt"
+ln -sfn "$SUMMARY_FILE" "$LOG_DIR/tournament_v9_latest_summary.txt"
 
+# Alternate between our unbiased generator and Cockson's harti/generare.py
 MAP_SPECS=(
   "unbiased:pareto_unequal"
   "harti:noi"
-  "harti:dragon"
   "unbiased:scarcity_bottleneck"
   "harti:colegi"
-  "unbiased:isolated_archipelago"
 )
 
 RUN_LOGS=()
 RUN_LABELS=()
 
 echo "================================================================"
-echo " 6-Map Tournament: 20 Unique Bots (Benjamin + Cockson + Dragon + 7 New Competitors)"
-echo " Config: 10s Auction | 500ms Cooldown | 500 Ticks | Base Seed: $BASE_SEED"
+echo " 4-Map v9 Tournament (20 Bots / 40 Stores | 10s Auction | 500ms Cooldown | 500 Ticks @ 1000ms)"
+echo " Base Seed: $BASE_SEED | Server: $SERVER"
 echo "================================================================"
 
 for idx in "${!MAP_SPECS[@]}"; do
@@ -61,28 +60,26 @@ for idx in "${!MAP_SPECS[@]}"; do
   RUN_LABELS+=("$label")
 
   echo ""
-  echo ">>> [Map $run_num/6] $label (seed=$seed) <<<"
+  echo ">>> [Map $run_num/${#MAP_SPECS[@]}] $label (seed=$seed) <<<"
 
   if [[ "$kind" == "unbiased" ]]; then
-    MAP_ZIP="$ROOT_DIR/scriptrunners/generated_maps/comp6_m${run_num}_${param}_s${seed}.zip"
-    python3 "$ROOT_DIR/scriptrunners/unbiased_map_gen.py" \
-      --archetype "$param" --seed "$seed" --players 20 --stores-per-player 2 --out "$MAP_ZIP"
-    CUSTOM_MAP_ZIP="$MAP_ZIP" bash "$ROOT_DIR/scriptrunners/run_10p_competitors.sh" \
+    bash "$ROOT_DIR/scriptrunners/run_20p_v9.sh" \
       --server "$SERVER" --admin-secret "$ADMIN_SECRET" \
-      --seed "$seed" --ticks "$TICKS" --tick-ms "$TICK_MS" \
+      --source unbiased --archetype "$param" --seed "$seed" \
+      --ticks "$TICKS" --tick-ms "$TICK_MS" \
       --auction-sec "$AUCTION_SEC" --bid-cooldown-ms "$BID_COOLDOWN_MS"
   else
-    bash "$ROOT_DIR/scriptrunners/run_10p_competitors.sh" \
+    bash "$ROOT_DIR/scriptrunners/run_20p_v9.sh" \
       --server "$SERVER" --admin-secret "$ADMIN_SECRET" \
-      --mod "$param" --marfa aleator --seed "$seed" --match-nr "$run_num" \
+      --source harti --mod "$param" --marfa aleator --seed "$seed" --match-nr "$run_num" \
       --ticks "$TICKS" --tick-ms "$TICK_MS" \
       --auction-sec "$AUCTION_SEC" --bid-cooldown-ms "$BID_COOLDOWN_MS"
   fi
 
-  run_log="$LOG_DIR/tournament_6maps_comp_${TS}_m${run_num}_${param}.log"
-  cp -f "$LOG_DIR/latest_10p_comp.log" "$run_log"
+  run_log="$LOG_DIR/tournament_v9_${TS}_m${run_num}_${param}.log"
+  cp -f "$LOG_DIR/latest_20p_v9.log" "$run_log"
   RUN_LOGS+=("$run_log")
-  echo ">>> [Map $run_num/6] Saved log -> $run_log"
+  echo ">>> [Map $run_num/${#MAP_SPECS[@]}] Saved log -> $run_log"
   sleep 3
 done
 
@@ -126,13 +123,13 @@ all_bots = sorted(
 )
 
 hdr_maps = " ".join(f"M{i+1}".rjust(9) for i in range(len(runs)))
-width = 15 + 10 * len(runs) + 55
+width = 18 + 10 * len(runs) + 55
 out = []
 out.append("=" * width)
-out.append(" 6-MAP DIVERSE COMPETITOR TOURNAMENT (sorted by TotalNW)")
+out.append(" V9 20-BOT MULTI-GENERATOR TOURNAMENT (sorted by TotalNW)")
 out.append(" Maps: " + ", ".join(f"M{i+1}={lbl}" for i, lbl in enumerate(labels)))
 out.append("=" * width)
-out.append(f"{'Bot':<14} {hdr_maps} {'TotalNW':>12} {'MeanScore':>11} {'Median':>11} {'AvgRank':>8} {'Top3':>5} {'DNQ':>4}")
+out.append(f"{'Bot':<17} {hdr_maps} {'TotalNW':>12} {'MeanScore':>11} {'Median':>11} {'AvgRank':>8} {'Top3':>5} {'DNQ':>4}")
 out.append("-" * width)
 
 for bot in all_bots:
@@ -157,7 +154,7 @@ for bot in all_bots:
     mean_s = statistics.mean(scores) if scores else 0.0
     med_s = statistics.median(scores) if scores else 0.0
     avg_r = statistics.mean(ranks) if ranks else 99.0
-    out.append(f"{bot:<14} {' '.join(cols)} {total_s:>12} {mean_s:>11.0f} {med_s:>11.0f} {avg_r:>8.2f} {top3:>5} {dnq:>4}")
+    out.append(f"{bot:<17} {' '.join(cols)} {total_s:>12} {mean_s:>11.0f} {med_s:>11.0f} {avg_r:>8.2f} {top3:>5} {dnq:>4}")
 
 out.append("=" * width)
 text = "\n".join(out)

@@ -46,3 +46,7 @@ Thumbs.db
 
 # Generated map archives
 *.zip
+
+# Rust build artifacts
+target/
+Cargo.lock
