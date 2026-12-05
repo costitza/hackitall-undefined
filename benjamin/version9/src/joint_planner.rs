@@ -379,7 +379,12 @@ pub fn solve_joint_plan(
         }
         nodes_evaluated += 1;
 
-        let inv_val: i64 = next_invs.iter().map(|&iv| iv * world.params.lowest_supplier_price).sum();
+        let inv_unit_val = if ticks_left <= 12 {
+            ((world.params.lowest_supplier_price as f64) * 0.85).round() as i64
+        } else {
+            world.params.lowest_supplier_price
+        };
+        let inv_val: i64 = next_invs.iter().map(|&iv| iv * inv_unit_val).sum();
         let c_val: i64 = contracts
             .iter()
             .filter(|c| matches!(c.status, ContractStatus::ACTIVE | ContractStatus::QUEUED))
@@ -512,7 +517,12 @@ pub fn solve_joint_plan(
                             tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
                         }
                     }
-                    let inv_val: i64 = next_invs.iter().map(|&iv| iv * world.params.lowest_supplier_price).sum();
+                    let inv_unit_val = if ticks_left <= 12 {
+                        ((world.params.lowest_supplier_price as f64) * 0.85).round() as i64
+                    } else {
+                        world.params.lowest_supplier_price
+                    };
+                    let inv_val: i64 = next_invs.iter().map(|&iv| iv * inv_unit_val).sum();
                     let c_val: i64 = node
                         .contracts
                         .iter()

@@ -45,6 +45,7 @@ def build_concave_price_segments(
     lowest_supplier_price: float,
     max_demand: float,
     num_segments: int = 5,
+    p_low_override: float | None = None,
 ) -> tuple[list[float], list[float]]:
     """
     Build a 5-segment concave piecewise-linear approximation of revenue Rev(Q) = R*Q*(1 - Q/D)
@@ -55,7 +56,7 @@ def build_concave_price_segments(
     """
     r_val = max(2.0, float(reservation_price))
     p_high = 0.85 * r_val
-    p_low = max(1.0, float(lowest_supplier_price) + 1.0)
+    p_low = max(1.0, float(p_low_override if p_low_override is not None else (lowest_supplier_price + 1.0)))
     dem = max(0.0, float(max_demand))
 
     if dem <= 0.0:
@@ -295,7 +296,7 @@ class RecedingHorizonSupplyPlanner:
             if cur_tick <= 1 and listed_price <= world.lowest_supplier_price + 1:
                 bump = 3 if is_scarcity else 2
             elif is_abundance:
-                bump = 0
+                bump = min(2, bumps.get(sup_id, 0))
             elif is_scarcity:
                 if listed_price <= world.lowest_supplier_price + 1:
                     bump = 3 if (cur_tick <= 2 or cap_ratio < 0.50) else 2
@@ -303,7 +304,7 @@ class RecedingHorizonSupplyPlanner:
                     bump = 2
                 else:
                     bump = 1
-                bump = min(3, max(bump, bumps.get(sup_id, 0)))
+                bump = min(4, max(bump, bumps.get(sup_id, 0)))
             else:
                 if listed_price <= world.lowest_supplier_price and cap_ratio < 0.6:
                     bump = 1
@@ -314,8 +315,11 @@ class RecedingHorizonSupplyPlanner:
                 bump = min(3, max(bump, bumps.get(sup_id, 0)))
 
             s_rate = stucks.get(sup_id, 0.0)
-            if not is_abundance and s_rate > 0.35 and bump < 3:
+            max_bump = 2 if is_abundance else (4 if is_scarcity else 3)
+            if s_rate > 0.25 and bump < max_bump:
                 bump += 1
+            if bump >= 4 and (listed_price + 4) * 1.1 >= world.reservation_price * 0.85:
+                bump = 3
 
             blocked_until_rel = max(0, congested.get(sup_id, 0) - cur_tick)
             profiles.append(
@@ -439,7 +443,14 @@ class RecedingHorizonSupplyPlanner:
             )
 
         min_dur = 5 if ticks_left >= 8 else 2
-        durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 15, server_max_dur)})
+        is_scarcity_mode = world.supply_demand_ratio() < 1.05
+        if is_scarcity_mode and ticks_left > 15 and world.balance >= 25_000:
+            # In scarcity, avoid short <=15t contracts that get churn-cancelled after 2 ticks in queue
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (20, server_max_dur)})
+        elif ticks_left > 12 and world.balance < 45_000:
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 10, server_max_dur)})
+        else:
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 15, server_max_dur)})
 
         sup_profiles = self._compute_supplier_profiles(
             world,
@@ -523,8 +534,10 @@ class RecedingHorizonSupplyPlanner:
         init_invs = [max(0.0, float(st.get("inventory", 0) or 0)) for st in owned]
         store_ids = [int(st["id"]) for st in owned]
 
+        ticks_left = max(0, int(world.playing_ticks) - cur_tick)
         seg_prices_all: list[list[float]] = []
         seg_caps_all: list[list[float]] = []
+        p_low_eff = max(1.0, lowest_sup * 0.55) if ticks_left > 12 else (lowest_sup + 1.0)
         for idx, st in enumerate(owned):
             sid = store_ids[idx]
             max_dem = (
@@ -532,7 +545,9 @@ class RecedingHorizonSupplyPlanner:
                 if (store_max_demands and sid in store_max_demands)
                 else self._estimate_store_max_demand(world, st)
             )
-            sp, sc = build_concave_price_segments(res_price, lowest_sup, max_dem, num_segments=K)
+            sp, sc = build_concave_price_segments(
+                res_price, lowest_sup, max_dem, num_segments=K, p_low_override=p_low_eff
+            )
             seg_prices_all.append(sp)
             seg_caps_all.append(sc)
 
@@ -543,12 +558,11 @@ class RecedingHorizonSupplyPlanner:
         #   r_ovf   (S * H rows)
         #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
-        ticks_left = max(0, int(world.playing_ticks) - cur_tick)
         buf_targets = [
-            min(0.30 * shelf_caps[i], 0.45 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
+            min(0.35 * shelf_caps[i], 0.65 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
             for i in range(S)
         ]
-        short_penalty = max(0.5, 0.08 * max(1.0, res_price - lowest_sup))
+        short_penalty = max(2.0, 0.25 * max(1.0, res_price - lowest_sup))
 
         r_cash0 = 0
         r_cash = 1
@@ -566,15 +580,21 @@ class RecedingHorizonSupplyPlanner:
         col_ub: list[float] = []
 
         # 1. q[s, t_idx, k]
+        # During normal play (ticks_left > 12), fulfilling sales grows rating toward 5.0,
+        # giving a positive shadow value per unit sold beyond static monopoly MR=MC.
+        margin_span = max(0.0, res_price - lowest_sup)
         for s_idx in range(S):
             bal_base = r_bal + s_idx * H
             sp = seg_prices_all[s_idx]
             sc = seg_caps_all[s_idx]
+            cur_rat = float(owned[s_idx].get("rating", 3.0) or 3.0)
+            rat_gain_factor = min(1.2, max(0.0, (4.85 - cur_rat) / 1.85)) if ticks_left > 12 else 0.0
+            rating_bonus = min(10.0, 0.25 * margin_span) * rat_gain_factor
             for t_idx in range(H):
                 rc = r_cash + t_idx
                 rb = bal_base + t_idx
                 for k in range(K):
-                    col_cost.append(0.0)
+                    col_cost.append(rating_bonus)
                     col_lb.append(0.0)
                     col_ub.append(sc[k])
                     rows.append(rc)
@@ -671,7 +691,7 @@ class RecedingHorizonSupplyPlanner:
                         rows.extend(range(sup_base + tau, sup_base + end_t))
                         vals.extend([1.0] * n_cap)
 
-                        term_rem = (tau + dur + 1 - H) if (tau + dur > H) else 0
+                        term_rem = (tau + dur - H) if (tau + dur > H) else 0
                         # Slight preference for acting at tau=0 rather than procrastinating to tau>=1
                         tau_bias = -0.02 * tau
                         col_cost.append(term_rem * p_u * cancel_refund_rate + tau_bias)

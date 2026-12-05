@@ -1,0 +1,20 @@
+{
+  "price_ratio": 0.14008860759493671,
+  "rounds": 40,
+  "rival_target_bids": {
+    "benjamin-v9": 74270,
+    "p-early-grabber": 21730,
+    "dragon-v9": 68000,
+    "p-price-warrior": 21730,
+    "cockson-v9": 84000,
+    "p-overbidder": 32131,
+    "benjamin-v8": 19566,
+    "p-allin-top": 20739,
+    "benjamin-v10": 78266,
+    "dragon-v8": 81339,
+    "cockson-v8": 72770,
+    "p-lean-supply": 27461
+  },
+  "time": 1796487232.5114076,
+  "server": "http://127.0.0.1:8080"
+}
