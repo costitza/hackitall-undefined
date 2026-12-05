@@ -1,0 +1,102 @@
+[
+  {
+    "id": 10,
+    "name": "benjamin-v8",
+    "apiKey": "QgX-IadMZynuLp246H0wtTqOApoz7zB1NubaIy5u9wc"
+  },
+  {
+    "id": 11,
+    "name": "benjamin-v7",
+    "apiKey": "P6MzU3kN7b7Jh6juaoYJsZaGB1oyd8KudtJlNKVhBho"
+  },
+  {
+    "id": 12,
+    "name": "benjamin-v6",
+    "apiKey": "c3g8hYEB_shQtVZjbJS8JwbOVMg2VQpIKPi335uvoS8"
+  },
+  {
+    "id": 13,
+    "name": "cockson-v8",
+    "apiKey": "sIrllSyuQ4KZPPTzsnym2-4pvud7MZk3l-uuRp3DBFc"
+  },
+  {
+    "id": 14,
+    "name": "cockson-v7",
+    "apiKey": "XmMc2gTR15JvWha1FC3Qsgsuj9E2ZGF2qabyeuNKhV4"
+  },
+  {
+    "id": 15,
+    "name": "cockson-v6",
+    "apiKey": "fNve8CKS96JdGKqRI_k_Q5P4F1rF50xi0fEEp4oDo4w"
+  },
+  {
+    "id": 16,
+    "name": "cockson-v5",
+    "apiKey": "byp_u-tYSB3nAHrHk65OagZTL6SCjY1wcMNwpXvb3E0"
+  },
+  {
+    "id": 17,
+    "name": "dragon-latest",
+    "apiKey": "tacvD5BsWp1MDv3FbAXz2gDHVcuU1xLTFhY4fDmjxAU"
+  },
+  {
+    "id": 18,
+    "name": "dragon-v8",
+    "apiKey": "U04Exkxuj_1p1_ELWa2PXQQLOTa15T1b97QKSaYjJLQ"
+  },
+  {
+    "id": 19,
+    "name": "dragon-v7",
+    "apiKey": "_hIHN9eOQazx2Fg2MvQbJxl2OBsy7g9Snh2PeAydZYo"
+  },
+  {
+    "id": 20,
+    "name": "dragon-v6",
+    "apiKey": "4Hm2Dl1_rBYtj5dP2L0frOlZtJKSPvQjls2QYPP7-5w"
+  },
+  {
+    "id": 21,
+    "name": "p-allin-top",
+    "apiKey": "_tmCoCwZAhWER0PPUBbq2DIoGKcNq_-kvHZJi_UOW2I"
+  },
+  {
+    "id": 22,
+    "name": "p-ultra-sniper",
+    "apiKey": "u_VLiyGrm7h_O2Ve1bfav9d-hu1zFTh_U8WTMEp9_mc"
+  },
+  {
+    "id": 23,
+    "name": "p-supply-hog",
+    "apiKey": "t5OPsrkPMd29JP7rA9wTN8lJp2027UpSh_V-Y3TGKcI"
+  },
+  {
+    "id": 24,
+    "name": "p-price-warrior",
+    "apiKey": "kvC_6Q0r3_tdvCV8pKBNjOQV89l1KN8B3I4e33BYcyE"
+  },
+  {
+    "id": 25,
+    "name": "p-patient-top",
+    "apiKey": "uuY4PnkXe7ZzNz47FmZhWdWyWMvcqW-CZjr709OYO1s"
+  },
+  {
+    "id": 26,
+    "name": "p-overbidder",
+    "apiKey": "i5zF_M9b-UtmKKSOVInsLkWSIp23GoqTUIRqFFrcOJo"
+  },
+  {
+    "id": 27,
+    "name": "p-early-grabber",
+    "apiKey": "HUGozZdrDhYYPiPMLbUS3NftYw3Q8eojen-aHe2bfUY"
+  },
+  {
+    "id": 28,
+    "name": "p-lean-supply",
+    "apiKey": "BRUDX5n4WoMKLtDvQspiDea1JKRsa22tDAackVw8cZw"
+  },
+  {
+    "id": 29,
+    "name": "p-long-horizon",
+    "apiKey": "fC51CAfFdtqUG10Q5_JNJ8ptZmz7Dc5BGk90HW_v_M8"
+  }
+]
