@@ -126,18 +126,18 @@ for path in log_paths:
 
 all_bots = sorted(
     {b for r in runs for b in r},
-    key=lambda b: statistics.mean(r[b][1] for r in runs if b in r),
+    key=lambda b: sum(r[b][1] for r in runs if b in r),
     reverse=True,
 )
 
 hdr_maps = " ".join(f"M{i+1}".rjust(9) for i in range(len(runs)))
-width = 15 + 10 * len(runs) + 42
+width = 15 + 10 * len(runs) + 55
 out = []
 out.append("=" * width)
-out.append(" 6-MAP MULTI-GENERATOR TOURNAMENT SUMMARY")
+out.append(" 6-MAP MULTI-GENERATOR TOURNAMENT SUMMARY (sorted by TotalNW)")
 out.append(" Maps: " + ", ".join(f"M{i+1}={lbl}" for i, lbl in enumerate(labels)))
 out.append("=" * width)
-out.append(f"{'Bot':<14} {hdr_maps} {'MeanScore':>11} {'Median':>11} {'AvgRank':>8} {'Top3':>5} {'DNQ':>4}")
+out.append(f"{'Bot':<14} {hdr_maps} {'TotalNW':>12} {'MeanScore':>11} {'Median':>11} {'AvgRank':>8} {'Top3':>5} {'DNQ':>4}")
 out.append("-" * width)
 
 for bot in all_bots:
@@ -158,10 +158,11 @@ for bot in all_bots:
             cols.append(f"{sc:>9}")
         else:
             cols.append(f"{'N/A':>9}")
+    total_s = sum(scores)
     mean_s = statistics.mean(scores) if scores else 0.0
     med_s = statistics.median(scores) if scores else 0.0
     avg_r = statistics.mean(ranks) if ranks else 99.0
-    out.append(f"{bot:<14} {' '.join(cols)} {mean_s:>11.0f} {med_s:>11.0f} {avg_r:>8.2f} {top3:>5} {dnq:>4}")
+    out.append(f"{bot:<14} {' '.join(cols)} {total_s:>12} {mean_s:>11.0f} {med_s:>11.0f} {avg_r:>8.2f} {top3:>5} {dnq:>4}")
 
 out.append("=" * width)
 text = "\n".join(out)

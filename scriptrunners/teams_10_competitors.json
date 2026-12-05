@@ -1,0 +1,102 @@
+[
+  {
+    "id": 10,
+    "name": "benjamin-v8",
+    "apiKey": "U9YAkQfIBb2mte_-lDKEdFa-piG6sPv5U_XQWyswC48"
+  },
+  {
+    "id": 11,
+    "name": "benjamin-v7",
+    "apiKey": "DJd8K2gEDjtNzW0rJpPLWOjnrfqM7Rxpm9dCexnXSq0"
+  },
+  {
+    "id": 12,
+    "name": "benjamin-v6",
+    "apiKey": "9IJA4GQnYzgiElbXuDkULJqHunHcEauY_2qEAjR6XmQ"
+  },
+  {
+    "id": 13,
+    "name": "benjamin-v5",
+    "apiKey": "J3ofSVR__Elpbqd2lUdQ3hvly1anfGI9uCn0SMmJkKQ"
+  },
+  {
+    "id": 14,
+    "name": "cockson-v7",
+    "apiKey": "NTB3bQHLk_KGnnfiml8wakAH2TVUdI2KPgkK7xot87k"
+  },
+  {
+    "id": 15,
+    "name": "cockson-v6",
+    "apiKey": "SdW_8TEoOZwvEmbV0eRm2Qi7LKZkvW7mQqzpm1NAOao"
+  },
+  {
+    "id": 16,
+    "name": "cockson-v5",
+    "apiKey": "GINZ9AHKcEnjZrUQMUuLnAaF2-r7a3bCWsPTv8NDyFY"
+  },
+  {
+    "id": 17,
+    "name": "cockson-v4",
+    "apiKey": "m7bll85tHccwyV8nADyn6cbrf6BYo8fE1aLCt0tA_9Y"
+  },
+  {
+    "id": 18,
+    "name": "cockson-OG",
+    "apiKey": "HyAO9lYfvN4XzykbyF71EyldDSSVlzy71DyaNWPg0jM"
+  },
+  {
+    "id": 19,
+    "name": "dragon-v8",
+    "apiKey": "RpMmk9pD93U-XO3exb-AasaSCGWSS-09nfeDT2Nzr1M"
+  },
+  {
+    "id": 20,
+    "name": "dragon-v7",
+    "apiKey": "06Ynqi4jbzECOHSN5reTFOXJTJGZCgEbeeOFBPt7xMY"
+  },
+  {
+    "id": 21,
+    "name": "dragon-v6",
+    "apiKey": "3yjXAOLaAKjkU7dVlToRvwwhkfxlgo8oftgU7SNtfoA"
+  },
+  {
+    "id": 22,
+    "name": "dragon-v4",
+    "apiKey": "E5sxIP9qvlaCyoq6vOvmmod9I4GC_lJo8i3L9Eq3xdk"
+  },
+  {
+    "id": 23,
+    "name": "warren",
+    "apiKey": "FfShbMoAYCLz9ThM9AKQ3dsOQCEz1Md8B6Zk4QSCQ9s"
+  },
+  {
+    "id": 24,
+    "name": "blitz",
+    "apiKey": "p88d8Q_8iRKUmSEw20ofddAN2UQqpyQTuFUmQCGUFDU"
+  },
+  {
+    "id": 25,
+    "name": "cartel",
+    "apiKey": "UE3bWC-c7ffqOFRi-9boX0M4kyqUuVciRJdWWFCLRqo"
+  },
+  {
+    "id": 26,
+    "name": "shark",
+    "apiKey": "5HahZC15yIQaDvZNxmpzNKQ2VkgLxUdauYYOJmfDq-o"
+  },
+  {
+    "id": 27,
+    "name": "subsidizer",
+    "apiKey": "g1XG6pRhRrIji34Wgy9ypdaNlzMpzcAUoRu73FwmL0s"
+  },
+  {
+    "id": 28,
+    "name": "surfer",
+    "apiKey": "NRNP2nIdmsG-uS7rZNWHMKNyHIhu_4fYC_9XbpDa8TQ"
+  },
+  {
+    "id": 29,
+    "name": "vulture",
+    "apiKey": "k4F5Sf2BwlgD3msixPAbKmtN2krit9LmFyHEi5lBaBs"
+  }
+]
