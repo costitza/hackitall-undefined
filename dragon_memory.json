@@ -14,6 +14,36 @@
     "p-price-warrior": 13159,
     "p-two-mid": 15212
   },
-  "time": 1796484315.8409839,
-  "server": "http://127.0.0.1:8080"
+  "time": 1796484816.8061273,
+  "server": "http://127.0.0.1:8080",
+  "accounting": {
+    "units": 56143,
+    "revenue": 2237546,
+    "discarded": 0,
+    "goods_spent": 1331130,
+    "cancel_loss": 13452.000000000002,
+    "stockout_ticks": 2,
+    "store_ticks": 1000,
+    "min_listed": 18,
+    "stores": 2,
+    "score": 981867
+  },
+  "tuned": {
+    "supply_buffer": 0.105,
+    "ladder_base_frac": 0.65,
+    "expensive_margin_min": 1.4000000000000001,
+    "poor_wait": 3,
+    "keep_frac": 0.75,
+    "grab_frac": 0.06
+  },
+  "history": [
+    {
+      "time": 1796484816.8055294,
+      "score": 1263359
+    },
+    {
+      "time": 1796484816.8061256,
+      "score": 981867
+    }
+  ]
 }
