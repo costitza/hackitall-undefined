@@ -1,0 +1,387 @@
+{
+ "nume": "colegi-1",
+ "tip": "colegi",
+ "seed": 1,
+ "marfa": 1.456,
+ "magazine": [
+  {
+   "name": "Saffron Provision House",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Saffron Supply Counter",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Goldsand Spice Vault",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Cinder Provision House",
+   "shelfCapacity": 560
+  },
+  {
+   "name": "Dustveil Provision House",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Creosote Dry Goods",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Badlands Night Market",
+   "shelfCapacity": 500
+  },
+  {
+   "name": "Sandfire Dry Goods",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Amber Outfitter",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Mirage Trading Post",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Dawnfire Outfitter",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Suncrest Salt Shop",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Mirage Supply Counter",
+   "shelfCapacity": 180
+  },
+  {
+   "name": "Redstone Trade Depot",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Nightwell Spice Vault",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Drywell Waystation",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Amber Provision House",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Saffron Salt Shop",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Redstone Outfitter",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Frankincense Outfitter",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Cinder Water Market",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Drywell Exchange",
+   "shelfCapacity": 500
+  },
+  {
+   "name": "Suncrest Trading Post",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Nightwell Salt Shop",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Ochre Caravan Market",
+   "shelfCapacity": 500
+  },
+  {
+   "name": "Drywell Outfitter",
+   "shelfCapacity": 560
+  },
+  {
+   "name": "Mirage Trade Depot",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Duneshade Salt Shop",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Cinder Salt Shop",
+   "shelfCapacity": 260
+  },
+  {
+   "name": "Creosote Caravan Market",
+   "shelfCapacity": 500
+  },
+  {
+   "name": "Saltglass Dry Goods",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Flint Waystation",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Mirage Spice Vault",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Ochre Outfitter",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Cinder Spice Vault",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Ochre Provision House",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Saltglass Market Hall",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Sunflare Caravan Market",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Mesquite Trading Post",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Sunwake Caravan Market",
+   "shelfCapacity": 310
+  }
+ ],
+ "zone": [
+  {
+   "name": "Redstone Ridge",
+   "population": 720,
+   "stores": [
+    "Goldsand Spice Vault",
+    "Suncrest Salt Shop",
+    "Mirage Trade Depot",
+    "Duneshade Salt Shop",
+    "Creosote Caravan Market",
+    "Flint Waystation"
+   ]
+  },
+  {
+   "name": "Nightwell Plateau",
+   "population": 700,
+   "stores": [
+    "Goldsand Spice Vault",
+    "Cinder Provision House",
+    "Redstone Trade Depot",
+    "Saffron Salt Shop",
+    "Mirage Trade Depot",
+    "Duneshade Salt Shop",
+    "Creosote Caravan Market"
+   ]
+  },
+  {
+   "name": "Sunflare Reach",
+   "population": 360,
+   "stores": [
+    "Saffron Provision House",
+    "Cinder Provision House",
+    "Mirage Supply Counter",
+    "Ochre Outfitter",
+    "Mesquite Trading Post"
+   ]
+  },
+  {
+   "name": "Mesquite Refuge",
+   "population": 310,
+   "stores": [
+    "Saffron Supply Counter",
+    "Sandfire Dry Goods",
+    "Ochre Provision House"
+   ]
+  },
+  {
+   "name": "Dustveil Hollow",
+   "population": 290,
+   "stores": [
+    "Redstone Outfitter",
+    "Drywell Exchange",
+    "Suncrest Trading Post",
+    "Ochre Caravan Market"
+   ]
+  },
+  {
+   "name": "Dustveil Ridge",
+   "population": 680,
+   "stores": [
+    "Creosote Dry Goods",
+    "Mirage Supply Counter",
+    "Drywell Waystation",
+    "Cinder Salt Shop",
+    "Mesquite Trading Post"
+   ]
+  },
+  {
+   "name": "Mesquite Ridge",
+   "population": 580,
+   "stores": [
+    "Drywell Outfitter",
+    "Ochre Outfitter",
+    "Ochre Provision House",
+    "Mesquite Trading Post"
+   ]
+  },
+  {
+   "name": "Mesquite Cistern",
+   "population": 670,
+   "stores": [
+    "Dustveil Provision House",
+    "Amber Outfitter",
+    "Mirage Spice Vault"
+   ]
+  },
+  {
+   "name": "Mesquite Plateau",
+   "population": 210,
+   "stores": [
+    "Mirage Trading Post",
+    "Cinder Water Market",
+    "Saltglass Dry Goods"
+   ]
+  },
+  {
+   "name": "Saffron Refuge",
+   "population": 420,
+   "stores": [
+    "Dawnfire Outfitter",
+    "Drywell Exchange",
+    "Suncrest Trading Post",
+    "Sunwake Caravan Market"
+   ]
+  },
+  {
+   "name": "Redstone Basin",
+   "population": 720,
+   "stores": [
+    "Nightwell Spice Vault",
+    "Cinder Spice Vault",
+    "Sunwake Caravan Market"
+   ]
+  },
+  {
+   "name": "Amber Cistern",
+   "population": 520,
+   "stores": [
+    "Amber Provision House",
+    "Frankincense Outfitter",
+    "Saltglass Market Hall"
+   ]
+  },
+  {
+   "name": "Amber Pass",
+   "population": 530,
+   "stores": [
+    "Badlands Night Market",
+    "Nightwell Salt Shop",
+    "Sunflare Caravan Market"
+   ]
+  }
+ ],
+ "furnizori": [
+  {
+   "name": "Sunwake Cooperative",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 24,
+   "capacityPerTick": 1679
+  },
+  {
+   "name": "Sunwake Syndicate",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 1220
+  },
+  {
+   "name": "Redstone Combine",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 17,
+   "capacityPerTick": 1206
+  },
+  {
+   "name": "Frankincense Spice Company",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 745
+  },
+  {
+   "name": "Saltglass Combine",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 21,
+   "capacityPerTick": 991
+  },
+  {
+   "name": "Malachite Syndicate",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 17,
+   "capacityPerTick": 776
+  },
+  {
+   "name": "Hoopoe Syndicate",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 669
+  },
+  {
+   "name": "Amber Spice Company",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 16,
+   "capacityPerTick": 1394
+  },
+  {
+   "name": "Ochre Spice Company",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 22,
+   "capacityPerTick": 1659
+  },
+  {
+   "name": "Basalt Syndicate",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 16,
+   "capacityPerTick": 1508
+  },
+  {
+   "name": "Badlands Cooperative",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 1663
+  },
+  {
+   "name": "Dawnfire Spice Company",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 21,
+   "capacityPerTick": 1143
+  }
+ ]
+}

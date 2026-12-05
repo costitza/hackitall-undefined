@@ -1,0 +1,347 @@
+{
+ "nume": "noi-3",
+ "tip": "noi",
+ "seed": 3,
+ "marfa": 0.464,
+ "magazine": [
+  {
+   "name": "Outpost 3-1",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Outpost 3-2",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-3",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-4",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-5",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Outpost 3-6",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-7",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-8",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-9",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Outpost 3-10",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-11",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Outpost 3-12",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-13",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-14",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Outpost 3-15",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Outpost 3-16",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-17",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-18",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Outpost 3-19",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Outpost 3-20",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-21",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-22",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-23",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-24",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-25",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-26",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-27",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-28",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-29",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-30",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-31",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-32",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-33",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-34",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "Outpost 3-35",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "Outpost 3-36",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "Outpost 3-37",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "Outpost 3-38",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "Outpost 3-39",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "Outpost 3-40",
+   "shelfCapacity": 390
+  }
+ ],
+ "zone": [
+  {
+   "name": "Zona 3-1",
+   "population": 283,
+   "stores": [
+    "Outpost 3-15",
+    "Outpost 3-29",
+    "Outpost 3-18",
+    "Outpost 3-33",
+    "Outpost 3-11",
+    "Outpost 3-31",
+    "Outpost 3-7",
+    "Outpost 3-38"
+   ]
+  },
+  {
+   "name": "Zona 3-2",
+   "population": 363,
+   "stores": [
+    "Outpost 3-13",
+    "Outpost 3-23",
+    "Outpost 3-9"
+   ]
+  },
+  {
+   "name": "Zona 3-3",
+   "population": 317,
+   "stores": [
+    "Outpost 3-22",
+    "Outpost 3-26"
+   ]
+  },
+  {
+   "name": "Zona 3-4",
+   "population": 378,
+   "stores": [
+    "Outpost 3-38",
+    "Outpost 3-7",
+    "Outpost 3-34",
+    "Outpost 3-29",
+    "Outpost 3-31"
+   ]
+  },
+  {
+   "name": "Zona 3-5",
+   "population": 384,
+   "stores": [
+    "Outpost 3-10",
+    "Outpost 3-37",
+    "Outpost 3-17"
+   ]
+  },
+  {
+   "name": "Zona 3-6",
+   "population": 238,
+   "stores": [
+    "Outpost 3-6",
+    "Outpost 3-12",
+    "Outpost 3-2"
+   ]
+  },
+  {
+   "name": "Zona 3-7",
+   "population": 225,
+   "stores": [
+    "Outpost 3-25",
+    "Outpost 3-28",
+    "Outpost 3-8"
+   ]
+  },
+  {
+   "name": "Zona 3-8",
+   "population": 439,
+   "stores": [
+    "Outpost 3-39",
+    "Outpost 3-35",
+    "Outpost 3-14",
+    "Outpost 3-4"
+   ]
+  },
+  {
+   "name": "Zona 3-9",
+   "population": 289,
+   "stores": [
+    "Outpost 3-19",
+    "Outpost 3-30",
+    "Outpost 3-32"
+   ]
+  },
+  {
+   "name": "Zona 3-10",
+   "population": 282,
+   "stores": [
+    "Outpost 3-24",
+    "Outpost 3-9",
+    "Outpost 3-1",
+    "Outpost 3-12",
+    "Outpost 3-13"
+   ]
+  },
+  {
+   "name": "Zona 3-11",
+   "population": 480,
+   "stores": [
+    "Outpost 3-21",
+    "Outpost 3-5",
+    "Outpost 3-2",
+    "Outpost 3-20"
+   ]
+  },
+  {
+   "name": "Zona 3-12",
+   "population": 343,
+   "stores": [
+    "Outpost 3-3",
+    "Outpost 3-36",
+    "Outpost 3-16"
+   ]
+  },
+  {
+   "name": "Zona 3-13",
+   "population": 439,
+   "stores": [
+    "Outpost 3-27",
+    "Outpost 3-40"
+   ]
+  }
+ ],
+ "furnizori": [
+  {
+   "name": "Amber Supply Cooperative 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 23,
+   "capacityPerTick": 461
+  },
+  {
+   "name": "Sandfire Spice Company 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 18,
+   "capacityPerTick": 366
+  },
+  {
+   "name": "Lantern Carriers 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 22,
+   "capacityPerTick": 447
+  },
+  {
+   "name": "Mirage Caravan 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 19,
+   "capacityPerTick": 384
+  },
+  {
+   "name": "Saltglass Supply Cooperative 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 23,
+   "capacityPerTick": 468
+  },
+  {
+   "name": "Dawnfire Caravan 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 24,
+   "capacityPerTick": 490
+  },
+  {
+   "name": "Frankincense Trade Combine 3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 24,
+   "capacityPerTick": 490
+  }
+ ]
+}

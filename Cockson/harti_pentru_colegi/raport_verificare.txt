@@ -1,0 +1,22 @@
+  [dragon-28-1796465783] avertisment desen: 3 magazine desenate greșit, ex. S28-18 e în afara zonei lui Z28-5 (7807 m > 6265 m)
+  [dragon-84-1796465845] avertisment desen: 2 magazine desenate greșit, ex. S84-20 e desenat în zona străină Z84-0
+  [dragon-88-1796465857] avertisment desen: 3 magazine desenate greșit, ex. S88-6 e în afara zonei lui Z88-0 (7749 m > 6050 m)
+
+Media pe 100 hărți din fiecare tip (20 echipe); între paranteze min–max. „raport” = capacitate ÷ (populație × 1,5), ρ = același raport la prețul optim.
+                                       noi                colegi                dragon      Default (server)
+raport                    0.91 (0.41–1.49)      0.91 (0.41–1.49)      0.91 (0.41–1.49)                  1.25
+rho                       2.57 (1.15–4.21)      2.53 (1.13–4.19)      2.58 (1.14–4.28)                  3.52
+zone                    13.00 (13.00–13.00)    13.00 (13.00–13.00)    13.00 (13.00–13.00)                  8.00
+mag/zonă                  3.67 (3.31–4.23)      4.10 (3.69–4.23)      3.83 (3.38–4.31)                  3.62
+% în 2+ zone            19.43 (7.50–37.50)    28.70 (20.00–30.00)    24.48 (10.00–40.00)                 20.83
+zone monopol              0.00 (0.00–0.00)      0.00 (0.00–0.00)      1.29 (0.00–4.00)                  0.00
+pop/magazin            111.50 (111.42–111.55)   167.52 (167.00–168.00)   110.47 (93.35–127.15)                111.67
+furnizori                 7.00 (7.00–7.00)    12.00 (12.00–12.00)      5.81 (4.00–8.00)                  7.00
+preț min                18.00 (18.00–18.00)    16.35 (16.00–20.00)    17.07 (16.00–23.00)                 18.00
+preț max                24.00 (24.00–24.00)    25.58 (23.00–26.00)    24.47 (19.00–26.00)                 24.00
+raft min               220.00 (220.00–220.00)   180.40 (180.00–220.00)   220.00 (220.00–220.00)                220.00
+raft max               440.00 (440.00–440.00)   560.00 (560.00–560.00)   439.60 (400.00–440.00)                440.00
+top1/median               2.54 (1.58–4.83)      2.90 (2.04–4.17)      4.77 (1.94–9.39)                  2.05
+top5 % din cerere       23.03 (19.04–27.23)    25.67 (21.26–32.71)    30.08 (22.20–42.06)                 31.81
+
+REGULI: toate hărțile sunt valide

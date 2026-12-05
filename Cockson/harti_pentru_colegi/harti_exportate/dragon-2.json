@@ -1,0 +1,327 @@
+{
+ "nume": "dragon-2",
+ "tip": "dragon",
+ "seed": 2,
+ "marfa": 0.874,
+ "magazine": [
+  {
+   "name": "S2-0",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-1",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "S2-2",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-3",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-4",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-5",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-6",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-7",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-8",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-9",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-10",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-11",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-12",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-13",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-14",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-15",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-16",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "S2-17",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-18",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-19",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-20",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-21",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "S2-22",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-23",
+   "shelfCapacity": 390
+  },
+  {
+   "name": "S2-24",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "S2-25",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-26",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-27",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-28",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-29",
+   "shelfCapacity": 400
+  },
+  {
+   "name": "S2-30",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-31",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-32",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-33",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "S2-34",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "S2-35",
+   "shelfCapacity": 350
+  },
+  {
+   "name": "S2-36",
+   "shelfCapacity": 440
+  },
+  {
+   "name": "S2-37",
+   "shelfCapacity": 220
+  },
+  {
+   "name": "S2-38",
+   "shelfCapacity": 310
+  },
+  {
+   "name": "S2-39",
+   "shelfCapacity": 220
+  }
+ ],
+ "zone": [
+  {
+   "name": "Z2-0",
+   "population": 243,
+   "stores": [
+    "S2-0",
+    "S2-30",
+    "S2-31",
+    "S2-34",
+    "S2-37",
+    "S2-38"
+   ]
+  },
+  {
+   "name": "Z2-1",
+   "population": 384,
+   "stores": [
+    "S2-28",
+    "S2-33"
+   ]
+  },
+  {
+   "name": "Z2-2",
+   "population": 286,
+   "stores": [
+    "S2-35"
+   ]
+  },
+  {
+   "name": "Z2-3",
+   "population": 357,
+   "stores": [
+    "S2-3",
+    "S2-22",
+    "S2-25"
+   ]
+  },
+  {
+   "name": "Z2-4",
+   "population": 328,
+   "stores": [
+    "S2-18",
+    "S2-29"
+   ]
+  },
+  {
+   "name": "Z2-5",
+   "population": 308,
+   "stores": [
+    "S2-1",
+    "S2-4",
+    "S2-9",
+    "S2-17",
+    "S2-24",
+    "S2-31"
+   ]
+  },
+  {
+   "name": "Z2-6",
+   "population": 218,
+   "stores": [
+    "S2-7",
+    "S2-30"
+   ]
+  },
+  {
+   "name": "Z2-7",
+   "population": 281,
+   "stores": [
+    "S2-7",
+    "S2-11",
+    "S2-12",
+    "S2-14",
+    "S2-16"
+   ]
+  },
+  {
+   "name": "Z2-8",
+   "population": 420,
+   "stores": [
+    "S2-2",
+    "S2-5",
+    "S2-6",
+    "S2-13",
+    "S2-20"
+   ]
+  },
+  {
+   "name": "Z2-9",
+   "population": 401,
+   "stores": [
+    "S2-18",
+    "S2-21",
+    "S2-26",
+    "S2-27",
+    "S2-39"
+   ]
+  },
+  {
+   "name": "Z2-10",
+   "population": 460,
+   "stores": [
+    "S2-6",
+    "S2-23",
+    "S2-32"
+   ]
+  },
+  {
+   "name": "Z2-11",
+   "population": 390,
+   "stores": [
+    "S2-15",
+    "S2-36"
+   ]
+  },
+  {
+   "name": "Z2-12",
+   "population": 478,
+   "stores": [
+    "S2-8",
+    "S2-9",
+    "S2-10",
+    "S2-13",
+    "S2-19",
+    "S2-20",
+    "S2-24"
+   ]
+  }
+ ],
+ "furnizori": [
+  {
+   "name": "D2-0",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 23,
+   "capacityPerTick": 1243
+  },
+  {
+   "name": "D2-1",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 1763
+  },
+  {
+   "name": "D2-2",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 24,
+   "capacityPerTick": 1262
+  },
+  {
+   "name": "D2-3",
+   "productCategory": "PRODUCE",
+   "qualityTier": "STANDARD",
+   "pricePerUnit": 20,
+   "capacityPerTick": 1705
+  }
+ ]
+}
