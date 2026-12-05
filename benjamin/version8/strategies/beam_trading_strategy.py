@@ -866,14 +866,18 @@ class BeamTradingStrategy:
             dur = duration
             cost = order_qty * offer_price * dur
 
-            if cost > budget_left and dur > 2:
-                dur = max(2, min(dur, int(budget_left // max(1, order_qty * offer_price))))
+            min_dur = 5 if (self.world.playing_ticks - self.world.tick) >= 8 else 2
+            min_dur = min(dur, min_dur)
+            if cost > budget_left and dur > min_dur:
+                dur = max(min_dur, min(dur, int(budget_left // max(1, order_qty * offer_price))))
                 cost = order_qty * offer_price * dur
             if cost > budget_left:
                 order_qty = int(budget_left // max(1, offer_price * dur))
                 cost = order_qty * offer_price * dur
 
-            if cost <= budget_left and order_qty >= 1 and dur >= 2:
+            # Skip contracts whose effective delivered unit cost (dur/(dur-1) * offer_price) exceeds R * 0.90
+            eff_deliv_cost = offer_price * dur / max(1, dur - 1)
+            if cost <= budget_left and order_qty >= 1 and dur >= 2 and eff_deliv_cost < self.world.reservation_price * 0.90:
                 ok, err = self.api.create_contract(sup["id"], store_id, order_qty, offer_price, dur)
                 if ok:
                     self.world.balance -= cost
