@@ -1,0 +1,8 @@
+{
+  "descriere": "Preț mare, ignoră aproape ratingul (marjă maximă pe unitate)",
+  "params": {
+    "rating_weight": 0.3,
+    "default_rival_price_frac": 0.8,
+    "rating_horizon": 30
+  }
+}

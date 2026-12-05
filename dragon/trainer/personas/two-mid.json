@@ -1,0 +1,8 @@
+{
+  "descriere": "Ocolește războiul pe top: de la început doar două magazine bune de mijloc (până la 50% din cash)",
+  "params": {
+    "mid_enabled": true,
+    "mid_switch_losses": 0,
+    "mid_cap_frac": 0.5
+  }
+}

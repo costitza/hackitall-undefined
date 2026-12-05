@@ -1,0 +1,13 @@
+{
+  "descriere": "Acaparează capacitatea furnizorilor ieftini la start (contracte lungi mari, prime mari)",
+  "params": {
+    "supply_buffer": 0.4,
+    "open_lock_extra": 0.6,
+    "open_lock_cash": 15000,
+    "first_wave_premium": 5,
+    "premium_max": 10,
+    "chunk_frac": 0.6,
+    "contract_ticks_pref": 50,
+    "ladder_base_frac": 0.95
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "descriere": "Ia imediat primul magazin bun (top 50%), nu așteaptă niciodată o țintă mai bună",
+  "params": {
+    "target_frac": 0.5,
+    "target_cash_frac": 0.7,
+    "target_cash_top": 0.75,
+    "wait_margin": 99.0,
+    "second_value_frac": 0.3
+  }
+}

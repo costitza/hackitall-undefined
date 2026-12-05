@@ -1,0 +1,15 @@
+{
+  "descriere": "Merge aproape all-in pe cel mai bun magazin (97% din cash), țintește doar topul 8%",
+  "params": {
+    "target_frac": 0.08,
+    "target_min": 3,
+    "target_cash_frac": 0.95,
+    "target_cash_top": 0.97,
+    "target_cash_hard": 0.97,
+    "target_cash_max": 0.97,
+    "reserve_cash": 5000,
+    "reserve_cash_min": 3000,
+    "wait_margin": 0.9,
+    "second_min_cash": 1500
+  }
+}

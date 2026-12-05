@@ -1,0 +1,8 @@
+{
+  "descriere": "Preț mic pentru rating și cotă de piață (rating × 2,5, rivali presupuși ieftini)",
+  "params": {
+    "rating_weight": 2.5,
+    "default_rival_price_frac": 0.45,
+    "rating_horizon": 200
+  }
+}

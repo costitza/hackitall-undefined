@@ -1,0 +1,11 @@
+{
+  "descriere": "Rezervă minimă, vrea două magazine foarte bune (al doilea doar peste 1,2 × mediana)",
+  "params": {
+    "reserve_cash": 4000,
+    "reserve_cash_min": 4000,
+    "target_cash_frac": 0.6,
+    "target_cash_top": 0.65,
+    "second_min_cash": 2000,
+    "second_value_frac": 1.2
+  }
+}
