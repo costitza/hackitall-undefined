@@ -34,6 +34,7 @@ log = logging.getLogger("strategy")
 @dataclass
 class Config:
     playing_ticks: int | None = None   # durata jocului (de la organizatori); None = dedusă
+    default_ticks: int = 500           # fără --playing-ticks: durata presupusă până aflăm limita de contract (concurs: ~500)
     k: float = 3.0                     # demandElasticityK (default server)
     dpc: float = 1.5                   # cerere per client (default server)
     fulfillment_target: float = 0.8
@@ -69,6 +70,8 @@ class Config:
     spread_penalty: float = 0.6        # cât evităm să comandăm tot de la același furnizor
     order_margin_min: float = 1.08     # comandăm doar dacă prețul de vânzare > cost unitar × atât
     cash_buffer: int = 1500
+    v8_cash_floor: bool = False        # True = pragul vechi (pentru --v8)
+    cash_min_qty: int = 3              # cash puțin: comandăm și cantități mici (orice unitate vândută de ~2,5× costul)
     min_short_dur: int = 6             # cash puțin: nu scurtăm contractele sub atât (D=2 costă dublu pe unitate)
     keep_frac: float = 0.75            # contract blocat: îl păstrăm cât mai poate livra ≥ atâta din durată
     stuck_loss_short: float = 0.30     # cât pierdem (din cost) dacă un contract scurt rămâne blocat
@@ -224,7 +227,14 @@ class Strategy:
         """
         c, d = self.cfg.playing_ticks, self.max_dur
         if not d:
-            return c or 50
+            # Înainte de PLAYING limita nu se poate afla. Fără --playing-ticks presupunem durata concursului: cu 50
+            # (jocul local implicit) licitația evalua magazinele de 10 ori mai ieftin și pierdea tot topul.
+            return c or self.cfg.default_ticks
+        if not c:
+            # limita d = durată × fracție; fracția e 0,1 la noi și 1,0 implicit în server -> 10·d sau d;
+            # alegem varianta mai apropiată de durata presupusă
+            c0 = self.cfg.default_ticks
+            return min((10 * d, d), key=lambda x: abs(math.log(max(1, x) / c0)))
         if c and (c == d or 10 * d <= c <= 10 * d + 9):
             return c
         if c and d > c:
@@ -1637,6 +1647,10 @@ class Strategy:
                 d = max(min(D, cfg.min_short_dur), min(d, budget // max(1, offer * qty)))
                 if offer * qty * d > budget:
                     qty = budget // max(1, offer * d)
+                    # Limitat de cash, nu de nevoie: o comandă mică e mult mai bună decât raft gol (vânzări pierdute
+                    # și penalizare de rating). Înainte pragul 8% din țintă bloca start-ul ~25 de tick-uri.
+                    if qty >= cfg.cash_min_qty and not self.cfg.v8_cash_floor:
+                        min_qty = min(min_qty, cfg.cash_min_qty)
             if qty < min_qty:
                 log.info("Nu mai avem cash pentru marfă la %s", name)
                 self.cash_blocked.add(sid)
