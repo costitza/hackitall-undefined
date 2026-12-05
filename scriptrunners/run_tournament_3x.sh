@@ -74,27 +74,27 @@ summary_path = sys.argv[1]
 log_paths = sys.argv[2:]
 
 # Parse the first complete 20-line leaderboard block after "Game finished!" in each run log.
-pattern = re.compile(r"^\s*\[[^\]]+\].*?\b(\d+)\.\s+(\S+)\s+score\s+(-?\d+)")
+pattern = re.compile(r"^(\[[^\]]+\]).*?\b(\d+)\.\s+(\S+)\s+score\s+(-?\d+)")
 
 runs = []
 for path in log_paths:
     with open(path, errors="replace") as f:
         lines = f.readlines()
     board = {}
-    in_board = False
+    chosen_tag = None
     for line in lines:
-        if "Game finished!" in line:
-            if board:
-                break
-            in_board = True
+        if "Game finished!" in line and chosen_tag is None:
+            m_tag = re.match(r"^(\[[^\]]+\])", line)
+            if m_tag:
+                chosen_tag = m_tag.group(1)
             continue
-        if in_board:
+        if chosen_tag and line.startswith(chosen_tag):
             m = pattern.match(line)
             if m:
-                rank, name, score = int(m.group(1)), m.group(2), int(m.group(3))
+                rank, name, score = int(m.group(2)), m.group(3), int(m.group(4))
                 board[name] = (rank, score)
-            elif board:
-                break
+                if len(board) == 20:
+                    break
     runs.append(board)
 
 all_bots = sorted(
@@ -104,16 +104,28 @@ all_bots = sorted(
 )
 
 def family_of(name: str) -> str:
-    if name.startswith("v6"):
-        return "v6"
-    if name.startswith("v5"):
-        return "v5"
-    if name.startswith("v4"):
-        return "v4"
+    if name.startswith("benjamin-v7") or name.startswith("v7"):
+        return "benjamin-v7"
+    if name.startswith("benjamin-v6") or name.startswith("v6"):
+        return "benjamin-v6"
+    if name.startswith("benjamin-v5") or name.startswith("v5"):
+        return "benjamin-v5"
+    if name.startswith("benjamin-v4") or name.startswith("v4"):
+        return "benjamin-v4"
     if name.startswith("v3"):
-        return "v3"
+        return "benjamin-v3"
+    if name.startswith("dragon-v8"):
+        return "dragon-v8"
+    if name.startswith("dragon-v7"):
+        return "dragon-v7"
+    if name.startswith("dragon-v6"):
+        return "dragon-v6"
     if name.startswith("dragon") or name.startswith("drg-"):
         return "dragon"
+    if name.startswith("cockson-OG"):
+        return "cockson-OG"
+    if name.startswith("cockson-v6"):
+        return "cockson-v6"
     if name.startswith("cockson-v5"):
         return "cockson-v5"
     if name.startswith("cockson-v4") or name == "cockson" or name.startswith("cck-"):

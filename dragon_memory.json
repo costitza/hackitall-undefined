@@ -1,6 +1,22 @@
 {
-  "price_ratio": 0.2832151898734177,
+  "price_ratio": 0.13558227848101265,
   "rounds": 40,
-  "time": 1796420937.2807224,
+  "rival_target_bids": {
+    "benjamin-v6-2": 13712,
+    "benjamin-v5-2": 25431,
+    "benjamin-v5": 28870,
+    "cockson-v6-2": 73974,
+    "cockson-OG": 23729,
+    "cockson-v5-2": 51749,
+    "benjamin-v6": 54392,
+    "cockson-OG-2": 25802,
+    "cockson-v5": 40291,
+    "benjamin-v7-2": 25856,
+    "cockson-v3-2": 22116,
+    "cockson-v3": 40291,
+    "dragon-v8-2": 80325
+  },
+  "time": 1796431910.8899925,
   "server": "http://127.0.0.1:8080"
+}http://127.0.0.1:8080"
 }

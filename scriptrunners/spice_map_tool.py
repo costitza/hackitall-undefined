@@ -533,6 +533,7 @@ def cmd_setup_game(args: argparse.Namespace) -> None:
             "tickIntervalMs": args.tick_ms,
             "playingTicks": args.ticks,
             "auctionRoundDurationSeconds": args.auction_sec,
+            "auctionBidCooldownMs": args.bid_cooldown_ms,
             "startingBalance": args.starting_balance,
             "participatingTeamIds": [t["id"] for t in teams],
             "mapId": map_id,
@@ -640,6 +641,7 @@ def main() -> None:
     p_setup.add_argument("--tick-ms", type=int, default=1000, help="Tick interval in ms (default: 1000)")
     p_setup.add_argument("--ticks", type=int, default=50, help="Playing ticks (default: 50)")
     p_setup.add_argument("--auction-sec", type=int, default=3, help="Auction round duration in seconds (default: 3)")
+    p_setup.add_argument("--bid-cooldown-ms", type=int, default=500, help="Auction bid rate-limit cooldown in ms (default: 500)")
     p_setup.add_argument("--starting-balance", type=int, default=100000, help="Starting cash per team (default: 100000)")
     p_setup.add_argument("--start-auction", action="store_true", help="Immediately start auction after publishing")
     p_setup.set_defaults(func=cmd_setup_game)
