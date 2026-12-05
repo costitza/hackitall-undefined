@@ -317,18 +317,29 @@ pub fn solve_joint_plan(
             })
             .collect();
         scored_p.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap_or(std::cmp::Ordering::Equal));
-        let take_n = if my_stores.len() == 1 { 14 } else { 7 };
+        let take_n = match my_stores.len() {
+            1 => 14,
+            2 => 7,
+            3 => 4,
+            _ => 3,
+        };
         top_prices_per_store.push(scored_p.into_iter().take(take_n).map(|x| x.1).collect());
     }
 
     let mut price_combos: Vec<Vec<i64>> = vec![Vec::new()];
     for plist in &top_prices_per_store {
-        let mut next_combos = Vec::new();
+        let mut next_combos = Vec::with_capacity(price_combos.len() * plist.len());
         for combo in &price_combos {
             for &p in plist {
                 let mut c = combo.clone();
                 c.push(p);
                 next_combos.push(c);
+                if next_combos.len() >= 192 {
+                    break;
+                }
+            }
+            if next_combos.len() >= 192 {
+                break;
             }
         }
         price_combos = next_combos;
@@ -422,14 +433,24 @@ pub fn solve_joint_plan(
                         &world.params,
                         rem_ticks,
                     );
-                    if cands.len() > 4 {
+                    let deep_cap = match my_stores.len() {
+                        1..=2 => 4,
+                        3 => 3,
+                        _ => 2,
+                    };
+                    if cands.len() > deep_cap {
                         // Keep key representative candidates for deep rollout speed
-                        let mut picked = vec![cands[0], cands[cands.len() / 2], cands[cands.len() - 1]];
+                        let mut picked = if deep_cap >= 3 {
+                            vec![cands[0], cands[cands.len() / 2], cands[cands.len() - 1]]
+                        } else {
+                            vec![cands[0], cands[cands.len() - 1]]
+                        };
                         if let Some(&prev_p) = node.first_prices.get(si) {
                             picked.push(prev_p);
                         }
                         picked.sort_unstable();
                         picked.dedup();
+                        picked.truncate(deep_cap);
                         cands = picked;
                     }
                     top_ps.push(cands);
@@ -437,18 +458,27 @@ pub fn solve_joint_plan(
 
                 let mut combos: Vec<Vec<i64>> = vec![Vec::new()];
                 for plist in &top_ps {
-                    let mut nxt = Vec::new();
+                    let mut nxt = Vec::with_capacity(combos.len() * plist.len());
                     for cb in &combos {
                         for &p in plist {
                             let mut v = cb.clone();
                             v.push(p);
                             nxt.push(v);
+                            if nxt.len() >= 48 {
+                                break;
+                            }
+                        }
+                        if nxt.len() >= 48 {
+                            break;
                         }
                     }
                     combos = nxt;
                 }
 
                 for p_vec in combos {
+                    if t_start.elapsed().as_secs_f64() * 1000.0 >= budget_limit {
+                        break;
+                    }
                     let mut sim_cash = node.cash;
                     let mut next_invs = Vec::with_capacity(my_stores.len());
                     let mut next_rats = Vec::with_capacity(my_stores.len());

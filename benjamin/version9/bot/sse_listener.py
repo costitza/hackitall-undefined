@@ -45,7 +45,7 @@ def iter_sse_events(resp):
             data_lines.append(val)
 
 
-def measure_rtt_p90_ms(api: GameAPI, samples_count: int = 5) -> float:
+def measure_rtt_p90_ms(api: GameAPI, samples_count: int = 3) -> float:
     samples = []
     for _ in range(samples_count):
         t0 = time.perf_counter()
@@ -127,7 +127,7 @@ class SSEListener:
     def _run_joint_planner_locked(self):
         if not self.world.my_stores():
             return
-        self.world.run_spy_fusion()
+        self.world.run_spy_fusion(force=False)
 
         # Pass 1: Adaptive Supply Manager (FIFO queue priority + fair store split + congestion learning)
         self.supply_manager.step()
@@ -163,7 +163,7 @@ class SSEListener:
 
     def _timer_loop(self):
         while not self._stop_event.is_set():
-            time.sleep(0.02 if self.world.phase == "AUCTION" else 0.05)
+            time.sleep(0.02 if self.world.phase == "AUCTION" else 0.03)
             with self.lock:
                 if self.world.phase == "AUCTION" and self.world.open_auctions:
                     try:
@@ -173,7 +173,7 @@ class SSEListener:
                 elif (
                     self.world.phase == "PLAYING"
                     and self._pending_tick is not None
-                    and (time.monotonic() - self._pending_since) >= 0.15
+                    and (time.monotonic() - self._pending_since) >= 0.08
                 ):
                     try:
                         self._run_pending_trading_locked()
@@ -204,6 +204,9 @@ class SSEListener:
                         if self.world.phase == "FINISHED":
                             return
 
+                    if self._rtt_p90_ms is None:
+                        self._rtt_p90_ms = min(200.0, max(5.0, measure_rtt_p90_ms(self.api)))
+                        log.info(f"Measured RTT_p90={self._rtt_p90_ms:.1f} ms")
                     conn, resp = self.api.open_sse_stream(timeout=60.0)
                     backoff = 1.0
                     for ev_type, ev_data in iter_sse_events(resp):

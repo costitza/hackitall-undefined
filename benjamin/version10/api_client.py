@@ -1,0 +1,208 @@
+import email.utils
+import http.client
+import json
+import logging
+import socket
+import threading
+import time
+import urllib.parse
+
+log = logging.getLogger("GameAPI")
+
+
+class APIError(Exception):
+    def __init__(self, status: int, body: str):
+        super().__init__(f"HTTP {status}: {body}")
+        self.status = status
+        self.body = body
+
+
+class GameAPI:
+    """Zero-dependency HTTP/1.1 keep-alive client built on stdlib http.client."""
+
+    def __init__(self, base_url: str, api_key: str):
+        self.base_url = base_url.rstrip("/")
+        parsed = urllib.parse.urlsplit(self.base_url)
+        self.scheme = parsed.scheme or "http"
+        self.host = parsed.hostname or "localhost"
+        self.port = parsed.port or (443 if self.scheme == "https" else 80)
+        self.base_path = parsed.path.rstrip("/")
+        self.api_key = api_key
+        self._local = threading.local()
+        self.last_server_offset_ms: float | None = None
+
+    def _new_conn(self, timeout: float = 5.0) -> http.client.HTTPConnection:
+        if self.scheme == "https":
+            conn = http.client.HTTPSConnection(self.host, self.port, timeout=timeout)
+        else:
+            conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        conn.connect()
+        if conn.sock is not None:
+            try:
+                conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+        return conn
+
+    def _get_conn(self, timeout: float = 5.0) -> http.client.HTTPConnection:
+        conn = getattr(self._local, "conn", None)
+        if conn is None or conn.sock is None:
+            conn = self._new_conn(timeout=timeout)
+            self._local.conn = conn
+        else:
+            conn.timeout = timeout
+            if conn.sock is not None:
+                conn.sock.settimeout(timeout)
+        return conn
+
+    def _close_conn(self):
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            self._local.conn = None
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        payload: dict | None = None,
+        timeout: float = 5.0,
+    ) -> tuple[int, dict[str, str], str]:
+        full_path = f"{self.base_path}{path}"
+        headers = {
+            "X-Api-Key": self.api_key,
+            "Content-Type": "application/json",
+            "Connection": "keep-alive",
+        }
+        body_bytes = json.dumps(payload, separators=(",", ":")).encode("utf-8") if payload is not None else None
+
+        last_err: Exception | None = None
+        for attempt in range(2):
+            conn = None
+            try:
+                conn = self._get_conn(timeout=timeout)
+                t0_ms = time.time() * 1000.0
+                conn.request(method, full_path, body=body_bytes, headers=headers)
+                resp = conn.getresponse()
+                t1_ms = time.time() * 1000.0
+                raw = resp.read().decode("utf-8", errors="replace")
+                resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+                return resp.status, resp_headers, raw
+            except (http.client.HTTPException, OSError) as err:
+                last_err = err
+                self._close_conn()
+                if attempt == 0:
+                    continue
+        raise last_err if last_err is not None else RuntimeError("HTTP request failed")
+
+    def open_sse_stream(self, timeout: float = 60.0) -> tuple[http.client.HTTPConnection, http.client.HTTPResponse]:
+        """Open a dedicated streaming HTTPConnection for GET /stream."""
+        conn = self._new_conn(timeout=timeout)
+        headers = {
+            "X-Api-Key": self.api_key,
+            "Accept": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+        }
+        conn.request("GET", f"{self.base_path}/stream", headers=headers)
+        resp = conn.getresponse()
+        if resp.status >= 400:
+            body = resp.read().decode("utf-8", errors="replace")
+            conn.close()
+            raise APIError(resp.status, body)
+        return conn, resp
+
+    def get_me(self) -> dict:
+        status, _, raw = self._request("GET", "/teams/me", timeout=5.0)
+        if status >= 400:
+            raise APIError(status, raw)
+        return json.loads(raw)
+
+    def set_display_name(self, display_name: str) -> bool:
+        try:
+            status, _, _ = self._request("PUT", "/teams/me", payload={"displayName": display_name}, timeout=3.0)
+            return 200 <= status < 300
+        except Exception:
+            return False
+
+    def get_game_state(self) -> dict:
+        status, _, raw = self._request("GET", "/game/state", timeout=5.0)
+        if status >= 400:
+            raise APIError(status, raw)
+        return json.loads(raw)
+
+    def get_suppliers(self) -> list:
+        status, _, raw = self._request("GET", "/suppliers", timeout=5.0)
+        if status >= 400:
+            raise APIError(status, raw)
+        return json.loads(raw)
+
+    def get_store(self, store_id: int) -> dict:
+        status, _, raw = self._request("GET", f"/stores/{store_id}", timeout=5.0)
+        if status >= 400:
+            raise APIError(status, raw)
+        return json.loads(raw)
+
+    def bid(self, round_id: int, amount: int) -> bool:
+        status, headers, raw = self._request(
+            "POST",
+            "/auction/bid",
+            payload={"roundId": int(round_id), "amount": int(amount)},
+            timeout=3.0,
+        )
+        if status == 429:
+            wait_ms = 500
+            try:
+                wait_ms = json.loads(raw).get("retryAfterMs", 500)
+            except Exception:
+                try:
+                    wait_ms = int(float(headers.get("retry-after", 0.5)) * 1000)
+                except Exception:
+                    pass
+            time.sleep(wait_ms / 1000.0)
+            return False
+        if not (200 <= status < 300):
+            log.debug(f"Bid rejected ({status}): {raw}")
+            return False
+        return True
+
+    def create_contract(
+        self, supplier_id: int, store_id: int, qty_per_tick: int, offered_price: int, duration_ticks: int
+    ) -> tuple[bool, str]:
+        payload = {
+            "supplierId": int(supplier_id),
+            "storeId": int(store_id),
+            "quantityPerTick": int(qty_per_tick),
+            "offeredPrice": int(offered_price),
+            "durationTicks": int(duration_ticks),
+        }
+        status, headers, raw = self._request("POST", "/contracts", payload=payload, timeout=3.0)
+        if status == 429:
+            try:
+                time.sleep(float(headers.get("retry-after", 0.5)))
+            except Exception:
+                time.sleep(0.5)
+            return False, "429"
+        if not (200 <= status < 300):
+            log.warning(f"Contract rejected ({status}): {raw}")
+            return False, raw
+        return True, ""
+
+    def cancel_contract(self, contract_id: int) -> bool:
+        status, _, _ = self._request("DELETE", f"/contracts/{contract_id}", timeout=3.0)
+        return 200 <= status < 300
+
+    def set_price(self, store_id: int, price: int) -> bool:
+        payload = {
+            "productCategory": "PRODUCE",
+            "qualityTier": "STANDARD",
+            "price": int(price),
+        }
+        status, _, raw = self._request("PUT", f"/stores/{store_id}/pricing", payload=payload, timeout=3.0)
+        if not (200 <= status < 300):
+            log.warning(f"Price rejected ({status}): {raw}")
+            return False
+        return True

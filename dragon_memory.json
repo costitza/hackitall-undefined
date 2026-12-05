@@ -1,58 +1,49 @@
 {
+  "price_ratio": 0.4211139240506329,
+  "rounds": 40,
+  "rival_target_bids": {
+    "benjamin-v8": 82000,
+    "benjamin-v9": 72813,
+    "p-supply-hog": 22578,
+    "dragon-v9": 72013,
+    "benjamin-v6": 18902,
+    "p-two-mid": 71717,
+    "p-overbidder": 71717,
+    "dragon-v8": 71717,
+    "benjamin-v7": 13050,
+    "cockson-v6": 52808,
+    "cockson-v8": 52809
+  },
+  "time": 1796479541.3760617,
   "server": "http://127.0.0.1:8080",
   "accounting": {
-    "units": 187948,
-    "revenue": 7965708,
-    "discarded": 1895,
-    "goods_spent": 5157869.600000001,
-    "cancel_loss": 336414.60000000003,
-    "stockout_ticks": 11,
+    "units": 88258,
+    "revenue": 3559731,
+    "discarded": 0,
+    "goods_spent": 2183681,
+    "cancel_loss": 28552.40000000001,
+    "stockout_ticks": 2,
     "store_ticks": 1000,
-    "min_listed": 14,
+    "min_listed": 18,
     "stores": 2,
-    "score": 2804628
+    "score": 1529003
   },
   "tuned": {
-    "supply_buffer": 0.105,
-    "ladder_base_frac": 0.65,
-    "expensive_margin_min": 1.6,
-    "poor_wait": 4,
-    "cancel_patience": 1.0,
-    "grab_frac": 0.06
-  },
-  "history": [
-    {
-      "time": 1796478405.0073376,
-      "score": 2804628
-    }
-  ],
-  "time": 1796478405.007339
-}e": 1796478405.0072098,
-  "server": "http://127.0.0.1:8080",
-  "accounting": {
-    "units": 201168,
-    "revenue": 8790320,
-    "discarded": 721,
-    "goods_spent": 8027479,
-    "cancel_loss": 593402.1999999998,
-    "stockout_ticks": 3,
-    "store_ticks": 1000,
-    "min_listed": 14,
-    "stores": 2,
-    "score": 3185844
-  },
-  "tuned": {
-    "supply_buffer": 0.105,
-    "ladder_base_frac": 0.65,
-    "expensive_margin_min": 1.6,
-    "poor_wait": 4,
+    "supply_buffer": 0.15,
+    "ladder_base_frac": 0.75,
+    "expensive_margin_min": 1.3,
+    "poor_wait": 3,
     "keep_frac": 0.75,
     "grab_frac": 0.06
   },
   "history": [
     {
-      "time": 1796478405.0072086,
-      "score": 3185844
+      "time": 1796479541.3754892,
+      "score": 1640219
+    },
+    {
+      "time": 1796479541.376061,
+      "score": 1529003
     }
   ]
 }

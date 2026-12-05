@@ -76,6 +76,7 @@ class WorldState:
         self.spy_rivals: list[dict] = []
         self.spy_zones: list[dict] = []
         self.spy_activity: list = []
+        self._last_spy_tick: int = -1
 
         # Auction market calibration
         self.observed_market_ratio: float = 0.55
@@ -266,7 +267,9 @@ class WorldState:
 
         self.run_spy_fusion()
 
-    def run_spy_fusion(self):
+    def run_spy_fusion(self, force: bool = True):
+        if not force and self._last_spy_tick == self.tick:
+            return
         out_raw = self.spy_tracker.update_json(
             self.tick,
             self.team_name,
@@ -279,6 +282,7 @@ class WorldState:
         self.spy_rivals = res.get("rivals", [])
         self.spy_zones = res.get("zone_spy", [])
         self.spy_activity = res.get("store_activity", [])
+        self._last_spy_tick = self.tick
 
     def my_stores(self) -> list[dict]:
         return [s for s in self.stores.values() if s.get("owner") == self.team_name]
@@ -347,8 +351,11 @@ class WorldState:
         out = []
         for cid, c in self.contracts.items():
             status = str(c.get("status", "QUEUED")).upper()
-            if status not in ("QUEUED", "ACTIVE", "EXPIRED", "CANCELLED"):
-                status = "QUEUED"
+            if status not in ("QUEUED", "ACTIVE"):
+                continue
+            end_tick = int(c.get("endTick") or self.tick + 1)
+            if end_tick < self.tick + 1:
+                continue
             out.append(
                 {
                     "id": int(cid),
@@ -358,7 +365,7 @@ class WorldState:
                     "offered_price": int(c.get("offeredPrice") or c.get("pricePerUnit") or 0),
                     "duration_ticks": int(c.get("durationTicks") or 1),
                     "start_tick": c.get("startTick"),
-                    "end_tick": int(c.get("endTick") or self.tick + 1),
+                    "end_tick": end_tick,
                     "status": status,
                 }
             )

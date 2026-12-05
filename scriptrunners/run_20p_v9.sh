@@ -190,11 +190,11 @@ launch_bot() {
   PIDS+=($!)
 }
 
-# Benjamin (v9, v8, v7, v6)
+# Benjamin (v10, v9, v8, v7)
 launch_bot "benjamin-v9" "$PYTHON" -u "$ROOT_DIR/benjamin/version9/bot/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" --playing-ticks "$TICKS"
 launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "${TEAM_LIST[1]}" --playing-ticks "$TICKS"
 launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --server "$SERVER" --api-key="${KEYS[2]}" --name "${TEAM_LIST[2]}"
-launch_bot "benjamin-v6" "$PYTHON" -u "$ROOT_DIR/benjamin/version6/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}"
+launch_bot "benjamin-v10" "$PYTHON" -u "$ROOT_DIR/benjamin/version10/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" --playing-ticks "$TICKS"
 
 # Cockson (v8, v7, v6)
 launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}"
