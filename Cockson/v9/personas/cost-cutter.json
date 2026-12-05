@@ -1,0 +1,14 @@
+{
+  "descriere": "Costul minim: fără prime la furnizori, doar cel mai ieftin furnizor, contracte lungi fără trepte; acceptă să stea în coadă ca să plătească mai puțin pe unitate",
+  "params": {
+    "base_premium": 0,
+    "first_wave_premium": 0,
+    "premium_max": 2,
+    "cheap_tier": 0,
+    "expensive_margin_min": 2.0,
+    "ladder_enabled": false,
+    "contract_ticks_pref": 50,
+    "supply_buffer": 0.2,
+    "bump_step": 0
+  }
+}

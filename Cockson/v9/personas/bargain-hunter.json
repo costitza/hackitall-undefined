@@ -1,0 +1,16 @@
+{
+  "descriere": "Vânătorul de chilipiruri: nu intră în războiul pe magazinele de top (cel mult ~35% din cash pe unul), păstrează ~45k pentru marfă, ia magazinele pe care nu le vrea nimeni",
+  "params": {
+    "target_cash_frac": 0.33,
+    "target_cash_top": 0.35,
+    "target_cash_hard": 0.35,
+    "target_cash_max": 0.35,
+    "max_store_spend_frac": 0.5,
+    "reserve_cash": 45000,
+    "reserve_cash_min": 40000,
+    "bargain_frac": 0.22,
+    "grab_frac": 0.15,
+    "grab_value_frac": 0.3,
+    "avoid_shared_zone": false
+  }
+}

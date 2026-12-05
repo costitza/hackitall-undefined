@@ -1,0 +1,9 @@
+{
+  "descriere": "Război de rating: în zonele țintelor rivale ratingul valorează de 2,5 ori mai mult (preț mai mic acolo), stoc mai mare ca să nu rămână niciodată cu raftul gol",
+  "params": {
+    "rating_war_enabled": true,
+    "rating_war_mult": 2.5,
+    "supply_buffer": 0.3,
+    "rating_horizon": 120
+  }
+}

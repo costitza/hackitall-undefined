@@ -1,0 +1,11 @@
+{
+  "descriere": "Lunetistul tăcut: nu licitează deloc devreme (nu-și arată interesul), doar o ofertă în ultimele ~70 ms, direct la plafon",
+  "params": {
+    "early_shot": false,
+    "snipe_final_ms": 70,
+    "snipe_safety_ms": 40,
+    "snipe_jitter_ms": 15,
+    "target_bid_frac": 1.0,
+    "open_frac": 1.0
+  }
+}

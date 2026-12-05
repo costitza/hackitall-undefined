@@ -1,0 +1,9 @@
+{
+  "descriere": "Parazitul: al doilea magazin în zona țintei unui rival (până la 25% din cash), ca să-i ia clienții; rating mai valoros acolo",
+  "params": {
+    "parasite_enabled": true,
+    "parasite_frac": 0.25,
+    "rating_war_enabled": true,
+    "rating_war_mult": 1.6
+  }
+}
