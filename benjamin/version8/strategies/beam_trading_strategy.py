@@ -168,7 +168,11 @@ class BeamTradingStrategy:
                 rem_ticks_left = end_tick - self.world.tick
 
                 if is_scarcity:
-                    should_cancel = (rem_ticks_left <= 2) and (self.world.balance < 15_000)
+                    # In scarcity, still cancel a QUEUED contract if it's stuck >=2 ticks and we are cash/stock-starved
+                    stuck_ticks = self.world.tick - submitted_tick
+                    should_cancel = (rem_ticks_left <= 2 and self.world.balance < 15_000) or (
+                        stuck_ticks >= 2 and (self.world.balance < 12_000 or dur_ticks <= 15)
+                    )
                 else:
                     rem_after_now = max(0, rem_ticks_left)
                     worth_keeping = dur_ticks >= 12 and rem_after_now >= dur_ticks * 0.75
@@ -296,8 +300,9 @@ class BeamTradingStrategy:
                 )
 
                 if is_scarcity:
-                    # Scarcity: lock in supplier capacity for max allowed duration (e.g., 50 ticks)
-                    pref_base_dur = server_max_dur
+                    # Early game (<80k cash): cap duration at 15 ticks so one QUEUED contract never freezes all cash;
+                    # once cash >= 80k, lock in supplier capacity for server_max_dur (50 ticks).
+                    pref_base_dur = server_max_dur if self.world.balance >= 80_000 else min(server_max_dur, 15)
                     pref_peak_dur = min(server_max_dur, 15 if ticks_left > 80 else 5)
                 else:
                     pref_base_dur = (
@@ -394,7 +399,7 @@ class BeamTradingStrategy:
             params.lowest_supplier_price + 1.0,
             (params.reservation_price + params.lowest_supplier_price * 1.1) * 0.5,
         )
-        # Prefer Spy zone averages or exact live competitor prices from zone-stats whenever available.
+        # Prefer exact live competitor prices from zone-stats whenever the server provides them.
         live_prices: List[float] = []
         for z in self.world.zones.values():
             if sid not in z.get("storeIds", []):
@@ -406,11 +411,9 @@ class BeamTradingStrategy:
                     continue
                 if self.world.rival_status.get(z_sid) in ("empty", "idle"):
                     continue
-                p = zs.get("price") or self.world.rival_est_price.get(z_sid) or 0
+                p = zs.get("price")
                 if p and p > 0:
                     live_prices.append(float(p))
-            if not live_prices and z["id"] in self.world.spy_zone_avg:
-                live_prices.append(self.world.spy_zone_avg[z["id"]])
 
         if live_prices:
             self.observed_zone_avg[sid] = sum(live_prices) / len(live_prices)
@@ -822,13 +825,17 @@ class BeamTradingStrategy:
                 continue
             cap_ratio = free_cap / max(1, sup["capacityPerTick"])
             bump = 0
-            if is_abundance:
-                # Abundance: offer strictly pricePerUnit (no unnecessary premium)
+            if self.world.tick <= 1 and sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
+                # General queuing principle: at tick 0-1 every team starts with inv=0 and hits
+                # the cheapest suppliers simultaneously, so always jump the initial queue.
+                bump = 3 if is_scarcity else 2
+            elif is_abundance:
+                # Abundance: offer strictly pricePerUnit after initial tick 0-1 spike
                 bump = 0
             elif is_scarcity:
-                # Scarcity: always jump the queue (+1 or +2) on cheapest suppliers
+                # Scarcity: jump the queue decisively (+2/+3) on cheapest suppliers early or when tight
                 if sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
-                    bump = 2 if cap_ratio < 0.75 else 1
+                    bump = 3 if (self.world.tick <= 2 or cap_ratio < 0.50) else 2
                 elif cap_ratio < 0.50:
                     bump = 2
                 else:

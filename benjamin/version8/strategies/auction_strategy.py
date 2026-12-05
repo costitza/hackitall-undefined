@@ -212,9 +212,9 @@ class AuctionStrategy:
             cap_mult=self.world.auction_cap_mult,
         )
 
-        # Working capital reserve: 18,000 for Slot 1, or ~10,000 once we already own 1 store
+        # Working capital reserve: 18,000 for Slot 1, or ~8,000 once we already own 1 store
         have_one = (len(owned) + leading_open) >= 1
-        reserve_cash = 10_000 if have_one else min(18_000, int(start_cash * 0.20))
+        reserve_cash = 8_000 if have_one else min(18_000, int(start_cash * 0.20))
         cash_avail = self.world.balance - committed - reserve_cash
         if cash_avail <= 0:
             return
@@ -271,11 +271,12 @@ class AuctionStrategy:
                 # Emergency anti-DNQ: bid up to 60% of cash on any remaining store
                 max_bid = min(self.world.balance - committed, int(self.world.balance * 0.60))
             elif have_one:
-                # Slot 2 (Opportunist / Anchor): seek cheap ignored stores (500 - 4,000) in 2nd half
-                if rounds_elapsed_frac < 0.45 and unowned_count > 8:
-                    continue
-                opportunist_cap = 4_000 if unowned_count > 4 else min(8_000, cash_avail)
-                max_bid = min(store_cap, cash_avail, opportunist_cap)
+                # Slot 2: stay patient early (<35% rounds) for cheap 4k bargains,
+                # then use full min(store_cap, cash_avail) so we don't miss Slot 2 in 2-store-per-team maps.
+                if rounds_elapsed_frac < 0.35 and unowned_count > 10:
+                    max_bid = min(store_cap, cash_avail, 4_000)
+                else:
+                    max_bid = min(store_cap, cash_avail)
             else:
                 # Slot 1 (Hub Target)
                 if slot1_cut > 0 and store_cap < slot1_cut:
