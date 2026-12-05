@@ -125,7 +125,7 @@ class TestVersion7(unittest.TestCase):
         self.assertEqual(base_dur, 25)
         self.assertEqual(peak_dur, 12)
 
-    def test_wider_snipe_window_fires_at_200ms(self):
+    def test_snipe_window_fires_at_160ms(self):
         api = MagicMock()
         api.get_game_state.return_value = {}
         api.bid.return_value = True
@@ -140,9 +140,9 @@ class TestVersion7(unittest.TestCase):
             1: {"id": 1, "name": "S1", "shelfCapacity": 400},
             2: {"id": 2, "name": "S2", "shelfCapacity": 400},
         }
-        # Already probed once; now at 200ms remaining, v7's wider snipe window (rtt+260ms) fires the final snipe.
+        # Already probed once; at 160ms remaining, v7's snipe window (rtt+175ms) fires without giving rivals 250ms to counter.
         world.open_auctions = {
-            10: {"roundId": 10, "storeId": 1, "storeName": "S1", "currentHighBid": 15000, "endsAtEpochMs": int(time.time() * 1000) + 200}
+            10: {"roundId": 10, "storeId": 1, "storeName": "S1", "currentHighBid": 15000, "endsAtEpochMs": int(time.time() * 1000) + 160}
         }
         strat = AuctionStrategy(api, world)
         strat._rtt_ms = 10.0

@@ -182,7 +182,7 @@ class AuctionStrategy:
         unowned_stores = [st for st in self.world.stores.values() if not st.get("owner")]
         unowned_count = len(unowned_stores)
 
-        snipe_trigger_ms = self._rtt_ms + 260.0
+        snipe_trigger_ms = self._rtt_ms + 175.0
         market_ratio = self._update_market_ratios(vorp_caps)
         candidates = sorted(
             self.world.open_auctions.values(),
@@ -231,18 +231,20 @@ class AuctionStrategy:
             if not (desperate or must_fill) and early_cut > 0 and vorp_cap < early_cut:
                 continue
 
-            # Opportunity cost of waiting: don't overpay early if better/cheaper surplus awaits in remaining rounds.
+            # Gentle opportunity-cost discount only in the very early rounds before store #1;
+            # never slash max_bid mid/late auction or when hunting store #2.
             eff_vorp = vorp_cap
-            if not (desperate or must_fill) and unowned_count > slots_left + 3:
+            if not (desperate or must_fill) and (len(owned) + leading_open == 0) and unowned_count > 24:
                 future_surplus = sorted(
                     (
-                        max(0.0, vorp_caps.get(st.get("id"), 0) * (1.0 - market_ratio)) * 0.45
+                        max(0.0, vorp_caps.get(st.get("id"), 0) * (1.0 - market_ratio)) * 0.20
                         for st in unowned_stores
                         if st.get("id") != sid_auc
                     ),
                     reverse=True,
                 )
                 wait_cost = future_surplus[slots_left - 1] if len(future_surplus) >= slots_left else 0.0
+                wait_cost = min(wait_cost, vorp_cap * 0.15)
                 eff_vorp = max(12_000, int(vorp_cap - wait_cost))
 
             if desperate:
