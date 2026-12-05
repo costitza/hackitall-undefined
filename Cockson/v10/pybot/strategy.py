@@ -137,6 +137,8 @@ class Config:
     # cash păstrat după ambele magazine. 85475: Dragon allin-top a câștigat meci1 rămânând cu ~7k (91k + 2k),
     # Cockson a condus la t100 în meci2 cu 10,8k; cu 12k nu ajungeam la 88-90k pe magazinele de top.
     v9_reserve: int = 8000
+    v9_hot_rounds: int = 8             # final de licitație: cu cel mult atâtea runde rămase și mai multe locuri
+                                       # libere decât magazine, oferim direct plafonul (nu mai vine nimic ieftin)
     v9_reserve_second: int = 3000      # rezerva când avem deja un magazin: al doilea valorează mult mai mult decât cash-ul
     premium_free_frac: float = 0.5     # furnizor cu peste atâta capacitate liberă: fără prima de bază (n-are coadă)
     price_soldout: bool = True         # raftul s-a golit tick-ul trecut: nu mai coborâm prețul pentru rating
@@ -522,6 +524,14 @@ class Strategy:
                                if n != r.get("currentLeader")), default=0)
                 big = cap >= cfg.v9_big_frac * start
                 q_amt = self.v9_best_bid(name, high, max(50, int(high * 0.06)), cap, ceiling)
+                # doar pentru ultimul loc: cu 2 locuri, plafonul întreg pe primul magazin ar lăsa al doilea fără bani
+                hot_end = (slots == 1 and rounds_left <= cfg.v9_hot_rounds
+                           and sum(rival_slots.values()) + slots >= rounds_left)
+                if hot_end:
+                    # Toate magazinele rămase se vor lua, iar rivalii cu loc liber licitează disperat: oferta „optimă”
+                    # din modelul pieței (prețuri de la începutul licitației) e prea mică. Log 3177: am oferit 61k din
+                    # plafonul de 72k pe ultimul magazin bun, Cockson v8 a dat 66k, am rămas cu un singur magazin.
+                    q_amt = max(q_amt, cap)
                 left = int(r["endsAtEpochMs"]) - server_now
                 cands.append((value - high, r, cap, high, left, ceiling, big, value, big, not big, max(1, q_amt)))
                 continue
