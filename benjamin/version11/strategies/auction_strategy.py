@@ -280,10 +280,29 @@ class AuctionStrategy:
 
             for a_obs in self.world.open_auctions.values():
                 self._seen_round_ids.add(a_obs["roundId"])
-            # Anti-DNQ: <= 8 unowned stores OR late in auction (>55% of rounds elapsed) with 0 stores owned
-            anti_dnq = (len(owned) + leading_open == 0) and (
-                unowned_count <= 8 or len(self._seen_round_ids) >= max(14, int(self._total_auction_rounds_est * 0.55))
-            )
+            # Supply-aware Anti-DNQ: only panic when unowned supply is genuinely tightening vs rival open slots
+            if len(self.world.rival_balances) >= 4:
+                owned_by_team: dict[str, int] = {}
+                for st in self.world.stores.values():
+                    own = st.get("owner")
+                    if own:
+                        owned_by_team[own] = owned_by_team.get(own, 0) + 1
+                open_slots = sum(
+                    max(0, max_stores - owned_by_team.get(t, 0))
+                    for t in self.world.rival_balances
+                )
+                anti_dnq = (len(owned) + leading_open == 0) and (
+                    unowned_count <= 6
+                    or (
+                        unowned_count <= open_slots + 2
+                        and len(self._seen_round_ids) >= max(16, int(self._total_auction_rounds_est * 0.72))
+                    )
+                )
+            else:
+                anti_dnq = (len(owned) + leading_open == 0) and (
+                    unowned_count <= 8
+                    or len(self._seen_round_ids) >= max(14, int(self._total_auction_rounds_est * 0.55))
+                )
 
             candidates = sorted(
                 self.world.open_auctions.values(),

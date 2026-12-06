@@ -72,34 +72,31 @@ def rating_terminal_value(
 ) -> float:
     """
     Shadow value of rating gained by the end of the 5-tick Beam Search horizon.
-    Disabled in the final 12 ticks (liquidation) and damped during early low-cash survival
-    or extreme low-stock scarcity.
+    Uses realistic capped horizon and tapers aggressively once rating >= 3.85
+    so high rating is monetized via higher margin rather than perpetual undercutting.
     """
     if ticks_left <= 12 or ticks_left <= horizon:
         return 0.0
-    effective_horizon = min(ticks_left - horizon, 90)
+    ticks_to_cap = int(max(20.0, (5.0 - min(4.99, current_rating)) / 0.015))
+    effective_horizon = min(ticks_left - horizon, 55, ticks_to_cap)
     if cash_survival:
         weight = 0.15
     elif extreme_low_stock_scarcity and current_rating >= 2.5:
-        weight = 0.40
+        weight = 0.35
     elif stocked_ratio < 0.15 and current_rating >= 2.5:
         # Nearly empty shelf: earn margin to restock instead of undercutting for customers we cannot feed
-        weight = 0.30
-    elif current_rating >= 4.85:
-        # Near ceiling: harvest margin above zone_avg instead of camping at 5.00
-        weight = 0.06
-    elif current_rating >= 4.65:
-        weight = 0.16
-    elif current_rating >= 4.40:
-        weight = 0.42
+        weight = 0.25
+    elif current_rating >= 4.70:
+        # Harvest margin above zone_avg at top rating
+        weight = 0.05
+    elif current_rating >= 4.30:
+        weight = 0.14
+    elif current_rating >= 3.85:
+        weight = 0.28
     elif current_rating < 2.2 and ticks_left > 25:
-        # Recovering low rating is high-ROI over remaining game ticks
-        weight = 1.15
-    elif current_rating < 4.2 and stocked_ratio >= 0.35 and ticks_left > 30:
-        # Shelf has unsold stock -> grow rating instead of stagnating above zone_avg
-        weight = 0.90
+        weight = 1.05
     else:
-        weight = 0.65
+        weight = 0.50
     return (
         rating_gain
         * store_customers_per_rating
@@ -395,17 +392,19 @@ class BeamTradingStrategy:
                 p_mid = (res_p + eff_cost) * 0.5
                 p_zone = self.observed_zone_avg.get(sid) or p_mid
                 cur_rat = float(st.get("rating", 3.0) or 3.0)
-                p_tgt = 0.65 * p_zone + 0.35 * p_mid
+                p_tgt = 0.55 * p_zone + 0.45 * p_mid
+                prev_obs = self.prev_store_obs.get(sid)
                 if cur_inv < shelf_cap * 0.15:
-                    prev_obs = self.prev_store_obs.get(sid)
                     if prev_obs is not None and prev_obs[2] > eff_cost + 3.0:
                         p_tgt = min(p_tgt, 0.50 * p_tgt + 0.50 * float(prev_obs[2]))
-                elif cur_rat >= 4.50 and cur_inv >= shelf_cap * 0.25:
-                    harvest_frac = min(1.0, (cur_rat - 4.45) / 0.45)
-                    p_harvest = max(p_mid, p_zone + 0.10 * max(0.0, res_p - eff_cost))
-                    p_high = 0.30 * p_zone + 0.70 * p_harvest
+                elif cur_rat >= 3.85 and cur_inv >= shelf_cap * 0.20:
+                    harvest_frac = min(1.0, (cur_rat - 3.85) / 0.85)
+                    p_harvest = max(p_mid, p_zone + 0.14 * max(0.0, res_p - eff_cost))
+                    p_high = 0.25 * p_zone + 0.75 * p_harvest
                     p_tgt = (1.0 - harvest_frac) * p_tgt + harvest_frac * p_high
-                store_target_prices[sid] = max(eff_cost + 2.0, min(res_p * 0.82, p_tgt))
+                if prev_obs is not None and cur_inv >= shelf_cap * 0.25 and prev_obs[2] > eff_cost + 2.0:
+                    p_tgt = 0.55 * p_tgt + 0.45 * float(prev_obs[2])
+                store_target_prices[sid] = max(eff_cost + 2.0, min(res_p * 0.84, p_tgt))
 
             planned_deliveries: dict[int, dict[int, int]] = {st["id"]: {} for st in owned_sorted}
             can_attempt_buy = (
@@ -1011,9 +1010,16 @@ class BeamTradingStrategy:
             int(round(p_profit)),
             int(round(p_profit * 1.05)),
             int(round(p_profit * 1.12)),
+            int(round(p_profit * 1.18)),
+            int(round(p_profit * 1.24)),
         }
         if max_dem > 0:
-            p_clear = params.reservation_price * max(0.0, 1.0 - (proj_inv / max_dem))
+            flow_target = (
+                proj_inv
+                if ticks_left <= 12
+                else min(float(proj_inv), max(10.0, state.shelf_capacity * 0.35))
+            )
+            p_clear = params.reservation_price * max(0.0, 1.0 - (flow_target / max_dem))
             cands.add(int(round(p_clear)))
             cands.add(int(round(p_clear * 0.95)))
 
@@ -1025,6 +1031,7 @@ class BeamTradingStrategy:
             cands.add(int(round(avg_rival)))
             cands.add(int(round(avg_rival * 1.08)))
             cands.add(int(round(avg_rival * 1.16)))
+            cands.add(int(round(avg_rival * 1.24)))
 
         res_list = sorted({max(min_p, min(max_p, p)) for p in cands})
         # During end-of-game liquidation, include >= R to stop selling if price < min_supplier_price
@@ -1109,6 +1116,61 @@ class BeamTradingStrategy:
             return base_target, peak_target
         return 0, total_qty
 
+    def _endgame_clearing_price(
+        self,
+        initial: SimStoreState,
+        zones: List[SimZone],
+        params: SimParams,
+        ticks_left: int,
+        planned_deliveries: dict[int, int] | None = None,
+    ) -> int:
+        """Solve exact single clearing price over all remaining <=12 ticks so stock doesn't rot at tick T."""
+        delivs: list[int] = []
+        for offset in range(1, max(1, ticks_left) + 1):
+            t_abs = initial.tick + offset
+            active_d = sum(
+                c.qty_per_tick
+                for c in initial.contracts
+                if c.status == "ACTIVE" and c.end_tick >= t_abs
+            )
+            extra_d = max(0, int(planned_deliveries.get(t_abs, 0)) - active_d) if planned_deliveries else 0
+            delivs.append(active_d + extra_d)
+
+        if initial.inventory <= 0 and sum(delivs) <= 0:
+            return max(1, int(math.floor(params.reservation_price)) + 1)
+
+        zone_pools: list[int] = []
+        for z in zones:
+            sum_r = z.rival_rating_sum + initial.rating
+            cus = round(z.population * (initial.rating / sum_r)) if sum_r > 0 else 0
+            zone_pools.append(max(0, round(cus * params.demand_per_customer)))
+
+        floor_v = float(self.world.lowest_supplier_price)
+        min_p = max(1, int(math.ceil(floor_v)))
+        max_p = max(min_p, int(math.floor(params.reservation_price)) + 1)
+
+        best_p = max_p
+        best_val = -1e18
+        for p in range(min_p, max_p + 1):
+            if p >= params.reservation_price or params.reservation_price <= 0:
+                w = 0
+            else:
+                frac = max(0.0, 1.0 - (p / params.reservation_price))
+                w = sum(max(0, round(pool * frac)) for pool in zone_pools)
+
+            inv = initial.inventory
+            rev = 0.0
+            for d_in in delivs:
+                inv = min(initial.shelf_capacity, inv + d_in)
+                sold = min(inv, w)
+                inv -= sold
+                rev += sold * p
+            val = rev + inv * floor_v + 1e-4 * p
+            if val > best_val:
+                best_val = val
+                best_p = p
+        return best_p
+
     def _beam_search_price(
         self,
         initial: SimStoreState,
@@ -1118,8 +1180,13 @@ class BeamTradingStrategy:
         cash_survival: bool = False,
         planned_deliveries: dict[int, int] | None = None,
     ) -> int:
+        if ticks_left <= 12:
+            return self._endgame_clearing_price(
+                initial, zones, params, ticks_left, planned_deliveries=planned_deliveries
+            )
+
         horizon = min(self.horizon, max(1, ticks_left))
-        is_liquidation = ticks_left <= 12
+        is_liquidation = False
         eval_params = SimParams(
             reservation_price=params.reservation_price,
             lowest_supplier_price=float(self.world.lowest_supplier_price),
@@ -1138,7 +1205,11 @@ class BeamTradingStrategy:
             sum_r = z.rival_rating_sum + initial.rating
             if sum_r > 0:
                 customers_per_rating += z.population * z.rival_rating_sum / (sum_r * sum_r)
-        unit_margin = max(2.0, (params.reservation_price - params.lowest_supplier_price) * 0.45)
+        p_mid = (params.reservation_price + params.lowest_supplier_price) * 0.5
+        unit_margin = max(
+            1.0,
+            (p_mid - params.lowest_supplier_price) * max(0.15, 1.0 - (p_mid / max(1.0, params.reservation_price))),
+        )
 
         beam: List[Tuple[float, SimStoreState, int | None]] = [(0.0, initial, None)]
         stocked_ratio = initial.inventory / max(1, initial.shelf_capacity)

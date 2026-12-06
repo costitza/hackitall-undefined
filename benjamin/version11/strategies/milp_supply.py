@@ -594,7 +594,12 @@ class RecedingHorizonSupplyPlanner:
         #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
         buf_targets = [
-            min(0.22 * shelf_caps[i], 0.50 * seg_caps_all[i][0]) if ticks_left > 12 else 0.0
+            (
+                min(0.22 * shelf_caps[i], 0.50 * seg_caps_all[i][0])
+                * max(0.0, min(1.0, 1.0 - max(0.0, init_invs[i] - 0.35 * shelf_caps[i]) / max(1.0, 0.35 * shelf_caps[i])))
+            )
+            if ticks_left > 12
+            else 0.0
             for i in range(S)
         ]
         short_penalty = max(2.0, 0.25 * max(1.0, res_price - weighted_sup_p))
@@ -931,8 +936,10 @@ class RecedingHorizonSupplyPlanner:
         for (s_idx, u_idx, dur), q_int in qty_ints.items():
             if q_int < 1:
                 continue
-            # Avoid micro 1 u/tick spam on healthy high-demand stores mid-game
-            if q_int == 1 and ticks_left > 12 and seg_caps_all[s_idx][0] >= 25.0 and init_invs[s_idx] > 0:
+            # Avoid micro 1 u/tick or tiny churn spam on healthy stocked stores mid-game
+            if ticks_left > 15 and init_invs[s_idx] > 0.20 * shelf_caps[s_idx] and (
+                (q_int == 1 and seg_caps_all[s_idx][0] >= 25.0) or (q_int * dur < 20)
+            ):
                 continue
             p_u = sup_profiles[u_idx]["offered_price"]
             eff_deliv_cost = p_u * dur / max(1, dur - 1)

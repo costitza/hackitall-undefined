@@ -656,6 +656,84 @@ class TestMilpSupply(unittest.TestCase):
         sup_ids = {o.supplier_id for o in res.orders}
         self.assertGreaterEqual(len(sup_ids), 2, f"Expected multi-supplier split at tick 1 scarcity, got {sup_ids}")
 
+    def test_13_v11_high_rating_harvest_endgame_clear_and_supply_aware_anti_dnq(self):
+        """
+        Verify:
+          1. High rating (4.45) with stocked shelf monetizes ABOVE zone_avg (~40 -> >=44).
+          2. Endgame (ticks_left=10) with bloated shelf (346/390) clears inventory cleanly.
+          3. Supply-aware anti_dnq stays False when 19 unowned stores > rival open_slots=12.
+        """
+        from strategies.auction_strategy import AuctionStrategy
+        from strategies.beam_trading_strategy import SimParams, SimStoreState, SimZone
+
+        api = MagicMock()
+        api.bid.return_value = True
+        api.set_price.return_value = True
+        w = _make_world(self.state_file, balance=400_000, tick=280, playing_ticks=500)
+        w.lowest_supplier_price = 20
+        w.reservation_price = 75.0
+        w.zones = {1: {"id": 1, "name": "Z1", "population": 260, "storeIds": [1, 2]}}
+        w.stores = {
+            1: {"id": 1, "name": "MyHub", "shelfCapacity": 390, "owner": "Benjamin", "rating": 4.45, "inventory": 240, "price": 40},
+            2: {"id": 2, "name": "Rival", "shelfCapacity": 350, "owner": "RivalA", "rating": 3.5},
+        }
+        w.zone_stats = {
+            1: {
+                "id": 1,
+                "name": "Z1",
+                "stores": [
+                    {"id": 1, "owner": "Benjamin", "rating": 4.45},
+                    {"id": 2, "owner": "RivalA", "rating": 3.5, "price": 40},
+                ],
+            }
+        }
+        w.suppliers = [{"id": 1, "pricePerUnit": 20, "capacityPerTick": 500, "usedCapacity": 0, "queuedQuantity": 0}]
+        strat = BeamTradingStrategy(api, w)
+        strat.observed_zone_avg[1] = 40.0
+        params = SimParams(reservation_price=75.0, lowest_supplier_price=20.0, demand_per_customer=1.5)
+        zones = [SimZone(zone_id=1, population=260, rival_rating_sum=3.5, rival_count=1, rival_avg_price=40.0)]
+        state = SimStoreState(tick=280, cash=400_000, inventory=240, rating=4.45, shelf_capacity=390)
+        harvest_p = strat._beam_search_price(state, zones, params, ticks_left=220)
+        self.assertGreaterEqual(harvest_p, 44, f"Expected high-rating harvest price >=44 over zone_avg=40, got {harvest_p}")
+
+        # 2. Endgame clearing at ticks_left=10 with 346/390 inventory
+        state_end = SimStoreState(tick=490, cash=900_000, inventory=346, rating=3.9, shelf_capacity=390)
+        end_p = strat._beam_search_price(state_end, zones, params, ticks_left=10)
+        # Pool ~ 260*(3.9/7.4)*1.5 = 206 u/tick -> needs <=62 to clear 346 in 10 ticks, optimal rev around 48-60
+        self.assertLessEqual(end_p, 62)
+        self.assertGreaterEqual(end_p, 38)
+
+        # 3. Supply-aware anti_dnq does NOT panic when 19 unowned stores exceed rival open_slots=12
+        w_auc = _make_world(self.state_file, balance=100_000, tick=0, playing_ticks=500)
+        w_auc.reservation_price = 75.0
+        w_auc.zones = {1: {"id": 1, "name": "Z1", "population": 800, "storeIds": list(range(1, 41))}}
+        w_auc.stores = {
+            i: {"id": i, "name": f"Outpost-{i}", "shelfCapacity": 350, "owner": None if i <= 19 else f"T{((i - 20) % 10)}"}
+            for i in range(1, 41)
+        }
+        # 12 rivals total: 6 already full (2 stores), 6 with 0 stores -> 12 open_slots < 19 unowned_count
+        w_auc.rival_balances = {f"T{j}": 100_000 for j in range(12)}
+        for i in range(20, 41):
+            w_auc.stores[i]["owner"] = f"T{((i - 20) % 6)}"
+        auc = AuctionStrategy(api, w_auc)
+        auc._rtt_p90_ms = 20.0
+        auc._total_auction_rounds_est = 40
+        auc._seen_round_ids.update(range(1, 24))
+        w_auc.open_auctions = {
+            99: {
+                "roundId": 99,
+                "storeId": 19,
+                "storeName": "Outpost-19",
+                "currentHighBid": 26_000,
+                "currentLeader": "T6",
+                "endsAtEpochMs": int(time.time() * 1000) + 60,
+            }
+        }
+        api.bid.reset_mock()
+        auc.decide_and_act()
+        if api.bid.called:
+            self.assertLessEqual(api.bid.call_args[0][1], 32_000, "Should not panic anti_dnq bid up to 60k when surplus stores remain")
+
 
 if __name__ == "__main__":
     unittest.main()

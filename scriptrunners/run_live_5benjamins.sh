@@ -21,6 +21,8 @@ KEY_V10="${KEY_V10:-VYsUwaavmD9a5_sla15j9EWpIirI2tZjidT_-pIE1v0}"
 KEY_V9="${KEY_V9:-_jdnjU-YRKbQcTC1PoAMNsgnGIjRK6lNDcC-Eqv69ws}"
 KEY_V8="${KEY_V8:-KHsECCPon98YSMDOr1er2iIUor0XYSxfQJNuKP1s_KM}"
 KEY_V7="${KEY_V7:-oQZY24cwLeBkJUt7DIOonDicvEY8ZiYnQEDdF3dZr48}"
+KEY_CCK_V12="${KEY_CCK_V12:-IKGSwl_XvH1ka3Vl9oAcdM6BTNS9zm_mQDia-cwtuHg}"
+KEY_CCK_V13="${KEY_CCK_V13:-WEG3CLIGsaAcGWhlcDNWMTBuTbc86dUMfxUu0hXF3oQ}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -31,6 +33,8 @@ while [[ $# -gt 0 ]]; do
     --key-v9) KEY_V9="$2"; shift 2 ;;
     --key-v8) KEY_V8="$2"; shift 2 ;;
     --key-v7) KEY_V7="$2"; shift 2 ;;
+    --key-cck-v12) KEY_CCK_V12="$2"; shift 2 ;;
+    --key-cck-v13) KEY_CCK_V13="$2"; shift 2 ;;
     --keep-memory) WIPE_MEMORY=0; shift ;;
     --set-names) NAME_FLAG="AUTO"; shift ;;
     -h|--help)
@@ -42,6 +46,8 @@ while [[ $# -gt 0 ]]; do
       echo "  --key-v9 <key>        API key for benjamin v9"
       echo "  --key-v8 <key>        API key for benjamin v8"
       echo "  --key-v7 <key>        API key for benjamin v7"
+      echo "  --key-cck-v12 <key>   API key for cockson v12"
+      echo "  --key-cck-v13 <key>   API key for cockson v13"
       echo "  --set-names           Set display names (benjamin-v11 .. v7) instead of --name \"\""
       echo "  --keep-memory         Keep previous live state files instead of wiping"
       exit 0
@@ -64,7 +70,9 @@ if [[ "$WIPE_MEMORY" -eq 1 ]]; then
     "$MEMORY_DIR"/benjamin_v11_live.json \
     "$MEMORY_DIR"/benjamin_v10_live.json \
     "$MEMORY_DIR"/benjamin_v9_live.json \
-    "$MEMORY_DIR"/benjamin_v8_live.json
+    "$MEMORY_DIR"/benjamin_v8_live.json \
+    "$MEMORY_DIR"/cockson_v12_live.json \
+    "$MEMORY_DIR"/cockson_v13_live.json
   echo "Wiped live state files in $MEMORY_DIR"
 fi
 
@@ -89,7 +97,7 @@ launch_bot() {
 }
 
 echo "================================================================"
-echo " Live 5-Bot Benjamin Launcher (v11, v10, v9, v8, v7)"
+echo " Live Multi-Bot Launcher (Benjamin v11..v7 + Cockson v12..v13)"
 echo " Server: $SERVER | Ticks: $TICKS | Python: $PYTHON"
 echo " Log:    $LOG_FILE"
 echo "================================================================"
@@ -154,6 +162,26 @@ if [[ -n "$KEY_V7" ]]; then
   launched=$((launched + 1))
 else
   echo "[SKIP] benjamin-v7: KEY_V7 empty"
+fi
+
+if [[ -n "$KEY_CCK_V12" ]]; then
+  echo "[LAUNCH] cockson-v12"
+  launch_bot "cockson-v12" "$PYTHON" -u "$ROOT_DIR/Cockson/v12/pybot/bot.py" \
+    --server "$SERVER" --api-key "$KEY_CCK_V12" --playing-ticks "$TICKS" \
+    --memory "$MEMORY_DIR/cockson_v12_live.json"
+  launched=$((launched + 1))
+else
+  echo "[SKIP] cockson-v12: KEY_CCK_V12 empty"
+fi
+
+if [[ -n "$KEY_CCK_V13" ]]; then
+  echo "[LAUNCH] cockson-v13"
+  launch_bot "cockson-v13" "$PYTHON" -u "$ROOT_DIR/Cockson/v13/pybot/bot.py" \
+    --server "$SERVER" --api-key "$KEY_CCK_V13" --playing-ticks "$TICKS" \
+    --memory "$MEMORY_DIR/cockson_v13_live.json"
+  launched=$((launched + 1))
+else
+  echo "[SKIP] cockson-v13: KEY_CCK_V13 empty"
 fi
 
 if [[ "$launched" -eq 0 ]]; then
