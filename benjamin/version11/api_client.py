@@ -35,6 +35,7 @@ class GameAPI:
         self.robust_clock_sync: bool = True
         self.last_rtt_ms: float | None = None
         self.last_status: int | None = None
+        self.bid_rate_limit_until: float = 0.0
         self.last_created_contract: dict | None = None
 
     def _new_conn(self, timeout: float = 5.0) -> http.client.HTTPConnection:
@@ -196,7 +197,8 @@ class GameAPI:
                     wait_ms = int(float(headers.get("retry-after", 0.5)) * 1000)
                 except Exception:
                     pass
-            time.sleep(wait_ms / 1000.0)
+            # Non-blocking: record cooldown timestamp so caller/timer loop is not stalled
+            self.bid_rate_limit_until = max(self.bid_rate_limit_until, time.time() + max(0.05, wait_ms / 1000.0))
             return False
         if not (200 <= status < 300):
             log.debug(f"Bid rejected ({status}): {raw}")

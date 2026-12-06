@@ -252,17 +252,29 @@ class SupplyManager:
                 need = min(target_rate - pipe_ongoing, shelf_room)
 
                 if ticks_left <= 12:
+                    dur = min(server_max_dur, max(2, ticks_left - 1))
+                elif self.world.tick <= 3 or self.world.balance < 20_000:
+                    # Short 3-5 tick startup contracts so a 5.5k-7k post-hub balance delivers immediately on tick 2
+                    dur = min(server_max_dur, 3 if (self.world.tick <= 2 or self.world.balance < 12_000) else 5)
+                elif is_scarcity or expiry_wave_near:
+                    dur = server_max_dur if self.world.balance >= 60_000 else min(server_max_dur, 15)
+                else:
+                    dur = min(server_max_dur, 12 if self.world.balance >= 40_000 else 8)
+                # Never sign a contract extending past the final playing tick (avoids 20% endgame value loss)
+                dur = min(dur, max(2, ticks_left - 1))
+
+                if ticks_left <= 12:
                     future_deliv = sum(
                         int(c.get("quantityPerTick") or 0)
                         * max(0, min(int(c.get("endTick") or 0), self.world.tick + ticks_left) - (self.world.tick + 1))
                         for c in st_contracts
                         if int(c.get("endTick") or 0) >= self.world.tick + 2
                     )
-                    if ticks_left <= 5:
+                    if ticks_left <= 6:
                         need = 0
                     else:
-                        max_sell = max(0, int(est_dem * 0.45 * max(0, ticks_left - 2) - future_deliv - inv))
-                        per_tick_cap = max(0, int(math.ceil(max_sell / max(1, ticks_left - 1))))
+                        max_sell = max(0, int(est_dem * 0.42 * max(0, ticks_left - 2) - future_deliv - inv))
+                        per_tick_cap = max(0, int(math.floor(max_sell / max(1, dur - 1))))
                         need = min(need, per_tick_cap)
                 elif ticks_left <= 2 * server_max_dur:
                     future_deliv = sum(
@@ -271,8 +283,9 @@ class SupplyManager:
                         for c in st_contracts
                         if int(c.get("endTick") or 0) >= self.world.tick + 2
                     )
-                    max_sell = max(0, int(est_dem * 0.55 * max(0, ticks_left - 1) - future_deliv - inv))
-                    need = min(need, max_sell)
+                    max_sell = max(0, int(est_dem * 0.48 * max(0, ticks_left - 1) - future_deliv - inv))
+                    per_tick_cap = max(0, int(math.floor(max_sell / max(1, dur - 1))))
+                    need = min(need, per_tick_cap)
 
                 if need < max(3, int(est_dem * 0.05)):
                     continue
@@ -280,21 +293,13 @@ class SupplyManager:
                 share = demands[sid] / total_demand
                 store_budget = min(self.world.balance, int(round(total_cash * share)) if len(owned_sorted) > 1 else self.world.balance)
 
-                if ticks_left <= 12:
-                    dur = min(server_max_dur, max(2, ticks_left - 1))
-                elif is_scarcity or expiry_wave_near:
-                    dur = server_max_dur if self.world.balance >= 60_000 else min(server_max_dur, 15)
-                else:
-                    dur = min(server_max_dur, 12 if self.world.balance >= 40_000 else 8)
-
                 planned_orders.append((sid, need, dur, store_budget))
 
         live_rtt = getattr(self.api, "last_rtt_ms", None)
-        fast_or_high_rtt = (
-            (isinstance(live_rtt, (int, float)) and live_rtt > 140.0)
-            or self.world.measured_tick_interval_ms < 750.0
-        )
-        max_orders_submit = 2 if fast_or_high_rtt else 6
+        rtt_eff = max(15.0, float(live_rtt)) if isinstance(live_rtt, (int, float)) and live_rtt > 0 else 50.0
+        tick_ms_eff = max(200.0, float(self.world.measured_tick_interval_ms or 1000.0))
+        max_orders_submit = max(1, min(6, int(0.60 * tick_ms_eff / rtt_eff)))
+        submit_budget_s = max(0.20, min(1.50, 0.60 * (tick_ms_eff / 1000.0)))
         submit_t0 = time.monotonic()
         submitted_count = 0
         self._abort_orders = False
@@ -304,7 +309,7 @@ class SupplyManager:
                 self._abort_orders
                 or self.world.phase == "FINISHED"
                 or submitted_count >= max_orders_submit
-                or (submitted_count >= 1 and fast_or_high_rtt and (time.monotonic() - submit_t0) > 0.35)
+                or (submitted_count >= 1 and (time.monotonic() - submit_t0) > submit_budget_s)
             ):
                 break
             spent, cnt = self._order_supply(
@@ -349,7 +354,9 @@ class SupplyManager:
                 cap_ratio = free / max(1, int(sup["capacityPerTick"]))
                 p_unit = int(sup["pricePerUnit"])
 
-                if self.world.tick <= 1 and p_unit <= self.world.lowest_supplier_price + 1:
+                if is_abundance and self.world.tick > 2:
+                    bump = 0
+                elif self.world.tick <= 1 and p_unit <= self.world.lowest_supplier_price + 1:
                     bump = 3 if is_scarcity else 2
                 elif is_abundance:
                     bump = 0
@@ -360,10 +367,13 @@ class SupplyManager:
                 else:
                     bump = 1 if cap_ratio < 0.60 else 0
 
-                bump = min(4, max(bump, self.supplier_bump.get(sup_id, 0)))
-                s_rate = self.stuck_rate.get(sup_id, 0.0)
-                if not is_abundance and s_rate > 0.35 and bump < 4:
-                    bump += 1
+                if not (is_abundance and self.world.tick > 2):
+                    bump = min(4, max(bump, self.supplier_bump.get(sup_id, 0)))
+                    s_rate = self.stuck_rate.get(sup_id, 0.0)
+                    if not is_abundance and s_rate > 0.35 and bump < 4:
+                        bump += 1
+                else:
+                    s_rate = self.stuck_rate.get(sup_id, 0.0)
 
                 offer_p = p_unit + bump
                 spread_risk = 1.0 + 0.25 * s_rate
@@ -372,7 +382,7 @@ class SupplyManager:
             candidates.sort(key=lambda item: (item[0], item[2]))
             res_p = self.world.reservation_price
 
-        min_dur = min(duration, 8 if ticks_left >= 15 else (5 if ticks_left >= 8 else 2))
+        min_dur = min(duration, 3 if (self.world.tick <= 3 or budget_left < 20_000) else (8 if ticks_left >= 15 else (5 if ticks_left >= 8 else 2)))
 
         for _, offer_p, _, sup, free in candidates:
             if rem <= 0 or budget_left <= 0 or submitted >= max_submits or self.world.phase == "FINISHED":

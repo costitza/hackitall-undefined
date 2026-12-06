@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import random
 import threading
 import time
@@ -97,6 +98,10 @@ class SSEListener:
         self.world.open_auctions.clear()
         self.world.tick = 0
         self.world.last_spend_tick = -1
+        self.world.clock_offset_ms = 0.0
+        self.world._clock_samples_ms.clear()
+        if hasattr(self.api, "_date_offset_samples"):
+            self.api._date_offset_samples.clear()
         self._acted_tick0 = False
         self._pending_tick = None
         self.world._seen_round_npvs.clear()
@@ -107,13 +112,13 @@ class SSEListener:
         with self._rtt_lock:
             if self._rtt_p90_ms is not None:
                 return
-            measured = min(450.0, max(5.0, measure_rtt_p90_ms(self.api)))
+            measured = min(1200.0, max(5.0, measure_rtt_p90_ms(self.api)))
             with self.lock:
                 self._rtt_p90_ms = measured
                 if self.world.clock_offset_ms == 0.0:
                     api_off = getattr(self.api, "last_server_offset_ms", None)
                     if isinstance(api_off, (int, float)):
-                        self.world.clock_offset_ms = float(api_off)
+                        self.world.add_clock_offset_sample(float(api_off))
                 log.info(f"Measured RTT_p90={self._rtt_p90_ms:.1f} ms | clock_offset={self.world.clock_offset_ms:.1f} ms")
 
     def _run_auction_mc(self):
@@ -128,16 +133,18 @@ class SSEListener:
                 return
             live_rtt = getattr(self.api, "last_rtt_ms", None)
             if isinstance(live_rtt, (int, float)) and live_rtt > 0:
-                clamped = min(450.0, max(5.0, float(live_rtt)))
+                clamped = min(1200.0, max(5.0, float(live_rtt)))
                 alpha = 0.25 if clamped > self._rtt_p90_ms else 0.05
                 self._rtt_p90_ms = (1.0 - alpha) * self._rtt_p90_ms + alpha * clamped
             if self.world.clock_offset_ms == 0.0:
                 api_off = getattr(self.api, "last_server_offset_ms", None)
                 if isinstance(api_off, (int, float)):
-                    self.world.clock_offset_ms = float(api_off)
+                    self.world.add_clock_offset_sample(float(api_off))
 
             cooldown = self.world.auction_settings.get("bidCooldownMs", 500) / 1000.0
-            if time.time() - self._last_bid_ts < cooldown + 0.03:
+            now_wall = time.time()
+            rl_until = getattr(self.api, "bid_rate_limit_until", 0.0)
+            if (isinstance(rl_until, (int, float)) and now_wall < rl_until) or (now_wall - self._last_bid_ts < cooldown + 0.03):
                 return
 
             max_stores = int(self.world.auction_settings.get("maxStoresPerTeam", 2) or 2)
@@ -312,7 +319,8 @@ class SSEListener:
     def _set_initial_auction_prices(self):
         to_price: list[tuple[int, str, int]] = []
         with self.lock:
-            init_p = max(1, int(round(self.world.reservation_price * 0.6)))
+            # Park empty newly-won stores at ceil(R) shield so tick 1-2 before delivery takes zero stockout penalty
+            init_p = max(1, int(math.ceil(self.world.reservation_price)))
             for st in self.world.my_stores():
                 if st.get("price", 0) <= 0:
                     to_price.append((st["id"], st["name"], init_p))
@@ -323,7 +331,7 @@ class SSEListener:
                 with self.lock:
                     if sid in self.world.stores:
                         self.world.stores[sid]["price"] = init_p
-                log.info(f"[AUCTION] Pre-priced newly won store '{sname}' at {init_p}")
+                log.info(f"[AUCTION] Pre-priced newly won empty store '{sname}' at {init_p} (>R)")
 
     def run(self):
         threading.Thread(target=self._timer_loop, daemon=True).start()
@@ -461,6 +469,9 @@ class SSEListener:
                 rid = int(data["roundId"])
                 if data.get("status") == "CLOSED":
                     prev_auc = self.world.open_auctions.pop(rid, None)
+                    ends_ms_c = int(data.get("endsAtEpochMs") or (prev_auc.get("endsAtEpochMs") if prev_auc else 0) or 0)
+                    if ends_ms_c > 0:
+                        self.world.record_auction_close_error(ends_ms_c, time.time() * 1000.0)
                     high = int(data.get("currentHighBid", 0) or 0)
                     if rid in self.world._seen_round_npvs and high > 0:
                         our_cap, npv_est = self.world._seen_round_npvs[rid]
@@ -480,24 +491,23 @@ class SSEListener:
                         and int(data.get("currentHighBid", 0)) <= 100
                     ):
                         self._seen_auction_rounds.add(rid)
-                        sample_offset = (ends_ms - round_dur_s * 1000.0) - (time.time() * 1000.0)
-                        agrees_with_date = (
-                            isinstance(date_off, (int, float))
-                            and abs(sample_offset - float(date_off)) < 3500.0
+                        rtt_est = getattr(self.api, "last_rtt_ms", None)
+                        sse_lat_ms = (
+                            min(150.0, max(15.0, 0.5 * float(rtt_est)))
+                            if isinstance(rtt_est, (int, float)) and rtt_est > 0
+                            else 40.0
                         )
-                        subsecond_sample = 100.0 < abs(sample_offset) < 3_600_000.0 and (
-                            not isinstance(date_off, (int, float)) or abs(sample_offset) < 1200.0
-                        )
-                        if agrees_with_date or subsecond_sample:
-                            self.world.clock_offset_ms = (
-                                sample_offset
-                                if self.world.clock_offset_ms == 0.0
-                                else 0.7 * self.world.clock_offset_ms + 0.3 * sample_offset
-                            )
+                        sample_offset = (ends_ms - round_dur_s * 1000.0) - (time.time() * 1000.0 - sse_lat_ms)
+                        if (
+                            not isinstance(date_off, (int, float))
+                            or abs(sample_offset - float(date_off)) < 3500.0
+                            or abs(sample_offset) < 1500.0
+                        ):
+                            self.world.add_clock_offset_sample(sample_offset)
                         elif isinstance(date_off, (int, float)):
-                            self.world.clock_offset_ms = float(date_off)
+                            self.world.add_clock_offset_sample(float(date_off))
                     elif self.world.clock_offset_ms == 0.0 and isinstance(date_off, (int, float)):
-                        self.world.clock_offset_ms = float(date_off)
+                        self.world.add_clock_offset_sample(float(date_off))
                     self.world.open_auctions[rid] = data
                     run_auction_now = True
 
@@ -522,11 +532,20 @@ class SSEListener:
         if entered_auction:
             try:
                 me = self.api.get_me()
+                sups = self.api.get_suppliers()
                 gs = self.api.get_game_state()
                 with self.lock:
                     self.world.balance = int(me.get("balance", self.world.balance))
+                    if sups:
+                        self.world.suppliers = sups
+                        prices = [int(s["pricePerUnit"]) for s in sups]
+                        self.world.wholesale_avg = sum(prices) / len(prices)
+                        self.world.lowest_supplier_price = min(prices)
                     self.world.update_from_game_state(gs, self.api)
-                    log.info(f"Auction started! Balance={self.world.balance}")
+                    log.info(
+                        f"Auction started! Balance={self.world.balance} | "
+                        f"Stores={len(self.world.stores)} | R={self.world.reservation_price:.1f}"
+                    )
             except Exception:
                 pass
 

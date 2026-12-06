@@ -254,6 +254,67 @@ class TestVersion9Strategies(unittest.TestCase):
             self.assertLess(wall_ms, budget_ms + 120.0)
             self.assertGreater(plan["nodes_evaluated"], 0)
 
+    def test_v9_ghost_pruning_endgame_clearing_and_94k_hub_snipe(self):
+        # 1. Ghost-store pruning on map switch (24 old LOBBY stores -> 40 new AUCTION stores)
+        w = _build_world(self.state_file, balance=100_000, tick=0)
+        api = MagicMock()
+        old_gs = {
+            "phase": "LOBBY", "tick": 0,
+            "zones": [{"id": 1, "name": "OldZ", "population": 500, "storeIds": list(range(1, 25))}],
+            "stores": [{"id": i, "name": f"Old-{i}", "shelfCapacity": 200, "owner": None} for i in range(1, 25)],
+        }
+        w.update_from_game_state(old_gs, api)
+        self.assertEqual(len(w.stores), 24)
+        new_gs = {
+            "phase": "AUCTION", "tick": 0,
+            "zones": [
+                {"id": 10, "name": "Prime", "population": 2200, "storeIds": [25, 26]},
+                {"id": 11, "name": "Weak", "population": 300, "storeIds": list(range(27, 65))},
+            ],
+            "stores": [
+                {"id": 25, "name": "Hub-1", "shelfCapacity": 500, "owner": None},
+                {"id": 26, "name": "Hub-2", "shelfCapacity": 500, "owner": None},
+            ] + [{"id": i, "name": f"Weak-{i}", "shelfCapacity": 200, "owner": None} for i in range(27, 65)],
+        }
+        w.update_from_game_state(new_gs, api)
+        self.assertEqual(len(w.stores), 40)
+        self.assertNotIn(1, w.stores)
+
+        # 2. Single firm snipe on top Hub: does NOT telegraph at 2500ms, fires >90k at 260ms
+        w.latest_leaderboard = [("Benjamin", 100_000, 100_000, 0), ("Rival", 100_000, 100_000, 0)]
+        w.run_spy_fusion()
+        now_ms = int(time.time() * 1000)
+        lot_early = [{
+            "round_id": 1, "store_id": 25, "store_name": "Hub-1", "shelf_capacity": 500,
+            "current_high_bid": 76_000, "current_leader": "Rival", "ends_at_epoch_ms": now_ms + 2500, "zone_ids": [10],
+        }]
+        dec_early = json.loads(core_backend.solve_auction_mc_json(w.to_snapshot_json(), json.dumps(lot_early), 0.55, 2, 20.0, now_ms, 1.0))
+        self.assertFalse(dec_early["should_bid_now"], "Must not telegraph early at 2500ms")
+
+        lot_snipe = [dict(lot_early[0], ends_at_epoch_ms=now_ms + 260)]
+        dec_snipe = json.loads(core_backend.solve_auction_mc_json(w.to_snapshot_json(), json.dumps(lot_snipe), 0.55, 2, 20.0, now_ms, 1.0))
+        self.assertTrue(dec_snipe["should_bid_now"])
+        self.assertGreater(dec_snipe["offer_bid"], 90_000)
+        self.assertLessEqual(dec_snipe["offer_bid"], 94_500)
+        self.assertNotEqual(dec_snipe["offer_bid"] % 10, 0)
+
+        # 3. Endgame liquidation clearing:
+        #    - 4 ticks left with 280 units (max_dem~563): clears all 280 units at high price ~52
+        #    - 1 tick left with 280 units: drops to ~30 to liquidate all 280 units instead of leaving them at wholesale!
+        w2 = _build_world(self.state_file, balance=200_000, tick=496)
+        w2.stores[1]["inventory"] = 280
+        w2.stores[1]["rating"] = 5.0
+        w2.latest_leaderboard = [("Benjamin", 200_000, 200_000, 0), ("Rival", 200_000, 200_000, 0)]
+        w2.run_spy_fusion()
+        plan_t4 = json.loads(core_backend.solve_joint_plan_json(w2.to_snapshot_json(), 150.0, 8, 24))
+        self.assertGreaterEqual(plan_t4["prices"][0]["price"], 48)
+
+        w2.tick = 499
+        plan_t1 = json.loads(core_backend.solve_joint_plan_json(w2.to_snapshot_json(), 150.0, 8, 24))
+        # Exact max of sold(p)*p + (inv-sold(p))*salvage is (R + salvage)/2 = (60 + 18)/2 = 39
+        self.assertEqual(plan_t1["prices"][0]["price"], 39)
+        self.assertLess(plan_t1["prices"][0]["price"], plan_t4["prices"][0]["price"])
+
 
 if __name__ == "__main__":
     unittest.main()

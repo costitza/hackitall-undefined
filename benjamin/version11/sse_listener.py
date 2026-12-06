@@ -82,6 +82,17 @@ class SSEListener:
         self.world.open_auctions.clear()
         self.world.tick = 0
         self.world.last_spend_tick = -1
+        self.world.clock_offset_ms = 0.0
+        self.world._clock_samples_ms.clear()
+        self.world._clock_close_errors_ms.clear()
+        self.world.store_value_ranks.clear()
+        self.world._round_rank_prices.clear()
+        self.world._bid_losses = 0
+        self.world._close_losses = 0
+        self.world.store_fulfillment_ema.clear()
+        self.world.store_last_units_sold.clear()
+        if hasattr(self.api, "_date_offset_samples"):
+            self.api._date_offset_samples.clear()
         self._acted_tick0 = False
         self._pending_tick = None
         self.auction_strat._seen_round_ids.clear()
@@ -439,12 +450,23 @@ class SSEListener:
         if entered_auction:
             try:
                 me = self.api.get_me()
+                sups = self.api.get_suppliers()
                 gs = self.api.get_game_state()
                 with self.lock:
                     self.world.balance = int(me.get("balance", self.world.balance))
+                    if sups:
+                        self.world.suppliers = sups
+                        prices = [s["pricePerUnit"] for s in sups]
+                        self.world.wholesale_avg = sum(prices) / len(prices)
+                        self.world.lowest_supplier_price = min(prices)
                     self.world.update_from_game_state(gs, self.api)
                     self.world.compute_store_potentials()
-                    log.info(f"Auction started! Balance={self.world.balance}")
+                    self.auction_strat._total_auction_rounds_est = 0
+                    log.info(
+                        f"Auction started! Balance={self.world.balance} | "
+                        f"Stores={len(self.world.stores)} | Zones={len(self.world.zones)} | "
+                        f"ResPrice={self.world.reservation_price:.1f}"
+                    )
             except Exception:
                 pass
 

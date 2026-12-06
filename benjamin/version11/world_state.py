@@ -273,10 +273,14 @@ class WorldState:
             prior = (8_000.0 * (1.0 - t) + 1_200.0 * t) * scale
 
         if self.flags.auction_rank_memory and self.rank_price_curve:
-            learned = self.rank_price_curve.get(r)
+            valid_curve = {
+                k: v for k, v in self.rank_price_curve.items()
+                if 0 <= k < n
+            }
+            learned = valid_curve.get(r)
             if learned is None:
                 # Interpolate from nearest learned rank within +-2
-                near = [self.rank_price_curve[k] for k in (r - 1, r + 1, r - 2, r + 2) if k in self.rank_price_curve]
+                near = [valid_curve[k] for k in (r - 1, r + 1, r - 2, r + 2) if k in valid_curve]
                 if near:
                     learned = sum(near) / len(near)
             if learned is not None and learned > 0:
@@ -295,7 +299,7 @@ class WorldState:
                 raw_curve = data.get("rank_price_curve") or {}
                 if isinstance(raw_curve, dict):
                     self.rank_price_curve = {
-                        int(k): float(v)
+                        int(k): max(1.0, min(1_000_000.0, float(v)))
                         for k, v in raw_curve.items()
                         if str(k).isdigit() and isinstance(v, (int, float)) and v > 0
                     }
@@ -357,7 +361,10 @@ class WorldState:
             "last_stores_owned": len(self.my_stores()),
         }
         if self.flags.auction_rank_memory:
-            payload["rank_price_curve"] = {str(k): v for k, v in sorted(updated_curve.items())}
+            max_rk = max(len(self.stores), 40)
+            payload["rank_price_curve"] = {
+                str(k): v for k, v in sorted(updated_curve.items()) if 0 <= k < max_rk
+            }
             payload["close_loss_rate"] = new_close_loss_rate
             payload["last_bid_losses"] = self._bid_losses
             payload["last_close_losses"] = self._close_losses
@@ -568,7 +575,15 @@ class WorldState:
         if isinstance(gs.get("leaderboard"), list):
             self.update_leaderboard(gs["leaderboard"])
 
-        for z in gs.get("zones", []):
+        gs_zones = gs.get("zones", [])
+        if gs_zones:
+            valid_zids = {z.get("id") or z.get("zoneId") for z in gs_zones}
+            for old_zid in list(self.zones.keys()):
+                if old_zid not in valid_zids:
+                    self.zones.pop(old_zid, None)
+                    self.zone_stats.pop(old_zid, None)
+                    self.spy_zone_avg.pop(old_zid, None)
+        for z in gs_zones:
             z_id = z.get("id") or z.get("zoneId")
             store_ids = z.get("storeIds") or [s["id"] for s in z.get("stores", [])]
             self.zones[z_id] = {
@@ -578,7 +593,15 @@ class WorldState:
                 "storeIds": store_ids,
             }
 
-        for st in gs.get("stores", []):
+        gs_stores = gs.get("stores", [])
+        if gs_stores:
+            valid_sids = {st.get("id") or st.get("storeId") for st in gs_stores}
+            for old_sid in list(self.stores.keys()):
+                if old_sid not in valid_sids:
+                    self.stores.pop(old_sid, None)
+                    self.store_value_score.pop(old_sid, None)
+                    self.store_value_ranks.pop(old_sid, None)
+        for st in gs_stores:
             sid = st.get("id") or st.get("storeId")
             if sid not in self.stores:
                 if "name" in st and "shelfCapacity" in st:

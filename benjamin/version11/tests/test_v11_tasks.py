@@ -61,8 +61,8 @@ class TestV11Tasks(unittest.TestCase):
         self.assertGreater(npvs[1], npvs[2])
         self.assertGreater(npvs[2], npvs[3])
         self.assertGreater(npvs[1], npvs[3])
-        # Hub+filler reserves ~13.5k on 100k start -> top cap <= 86.5k
-        self.assertLessEqual(caps[1], 86_500)
+        # Hub+filler reserves ~6k on 100k start -> top cap <= 94k (calibrated for live 91.5k-93.5k hubs)
+        self.assertLessEqual(caps[1], 94_000)
 
     def test_task1_2_to_1_5_firm_bid_jitter_slot2_cap_and_probe_flag(self):
         w = _make_world(self.state_file)
@@ -104,7 +104,7 @@ class TestV11Tasks(unittest.TestCase):
         self.assertTrue(api.bid.called)
         bid_amt = api.bid.call_args[0][1]
         self.assertGreater(bid_amt, 30_000)
-        self.assertLessEqual(bid_amt, 86_500)
+        self.assertLessEqual(bid_amt, 94_000)
         self.assertNotEqual(bid_amt % 10, 0, f"Jitter must avoid round multiple of 10, got {bid_amt}")
 
         # 1.2 Slot 2 filler cap <= 17k
@@ -196,6 +196,79 @@ class TestV11Tasks(unittest.TestCase):
         self.assertFalse(res.used_fallback)
         self.assertTrue(len(res.orders) >= 1)
         self.assertEqual(res.orders[0].offered_price, 18)
+
+    def test_ghost_stores_pruned_on_map_change_and_symmetric_hub_filler(self):
+        # 1. Ghost store pruning: LOBBY had 24 old stores (1..24), AUCTION switches to 40 new stores (25..64)
+        w = _make_world(self.state_file)
+        w.phase = "LOBBY"
+        api = MagicMock()
+        api.get_me.return_value = {"teamName": "Benjamin", "balance": 100_000}
+        api.get_suppliers.return_value = [{"id": 1, "pricePerUnit": 21, "capacityPerTick": 2000}]
+        old_gs = {
+            "phase": "LOBBY",
+            "tick": 0,
+            "zones": [{"id": 1, "name": "OldZ", "population": 500, "storeIds": list(range(1, 25))}],
+            "stores": [{"id": i, "name": f"Old-{i}", "shelfCapacity": 200, "owner": None} for i in range(1, 25)],
+        }
+        w.update_from_game_state(old_gs, api)
+        self.assertEqual(len(w.stores), 24)
+
+        new_gs = {
+            "phase": "AUCTION",
+            "tick": 0,
+            "zones": [
+                {"id": 10, "name": "Prime", "population": 2000, "storeIds": [25, 26]},
+                {"id": 11, "name": "Weak", "population": 300, "storeIds": list(range(27, 65))},
+            ],
+            "stores": [
+                {"id": 25, "name": "Hub-1", "shelfCapacity": 450, "owner": None},
+                {"id": 26, "name": "Hub-2", "shelfCapacity": 450, "owner": None},
+            ] + [{"id": i, "name": f"Weak-{i}", "shelfCapacity": 200, "owner": None} for i in range(27, 65)],
+        }
+        w.update_from_game_state(new_gs, api)
+        self.assertEqual(len(w.stores), 40, "Old LOBBY stores must be pruned when map changes")
+        self.assertEqual(len(w.zones), 2, "Old LOBBY zones must be pruned when map changes")
+        self.assertNotIn(1, w.stores)
+
+        # 2. Symmetric Hub+Filler: grab cheap bargain filler first (have_one=False) -> bid <= 4800
+        w.phase = "AUCTION"
+        w.auction_settings = {"roundDurationSeconds": 10, "maxStoresPerTeam": 2, "bidCooldownMs": 500}
+        # Mark 4 weak stores owned so rounds_elapsed_frac >= 0.05
+        for i in range(27, 31):
+            w.stores[i]["owner"] = f"Rival{i}"
+        api.bid.return_value = True
+        auc = AuctionStrategy(api, w)
+        auc._rtt_p90_ms = 20.0
+        w.open_auctions = {
+            1: {
+                "roundId": 1, "storeId": 31, "storeName": "Weak-31",
+                "currentHighBid": 1500, "currentLeader": "RivalA",
+                "endsAtEpochMs": int(time.time() * 1000) + 250,
+            }
+        }
+        auc.decide_and_act()
+        self.assertTrue(api.bid.called, "Must grab cheap bargain filler even before Hub")
+        filler_bid = api.bid.call_args[0][1]
+        self.assertGreater(filler_bid, 1500)
+        self.assertLessEqual(filler_bid, 2800)
+
+        # 3. After winning cheap filler (balance=97.2k), Slot 2 must still bid Hub cap (>90k) on Hub-1
+        w.stores[31]["owner"] = "Benjamin"
+        w.balance = 97_200
+        api.bid.reset_mock()
+        auc.last_bid_ts = 0.0
+        w.open_auctions = {
+            2: {
+                "roundId": 2, "storeId": 25, "storeName": "Hub-1",
+                "currentHighBid": 90_000, "currentLeader": "RivalB",
+                "endsAtEpochMs": int(time.time() * 1000) + 250,
+            }
+        }
+        auc.decide_and_act()
+        self.assertTrue(api.bid.called, "After cheap filler first, Slot 2 must still compete >90k for top Hub")
+        hub_bid = api.bid.call_args[0][1]
+        self.assertGreater(hub_bid, 90_000)
+        self.assertLessEqual(hub_bid, 97_200 - 5_500)
 
 
 if __name__ == "__main__":

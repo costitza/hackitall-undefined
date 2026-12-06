@@ -1,0 +1,53 @@
+{
+  "price_ratio": 0.16678481012658228,
+  "rounds": 39,
+  "rival_target_bids": {},
+  "time": 1796535725.9867756,
+  "server": "http://192.168.1.149:8081",
+  "tuned": {
+    "supply_buffer": 0.15,
+    "ladder_base_frac": 0.75,
+    "expensive_margin_min": 1.3,
+    "poor_wait": 5,
+    "keep_frac": 0.55,
+    "grab_frac": 0.12
+  },
+  "history": [
+    {
+      "time": 1796528642.082912,
+      "score": 1092251
+    },
+    {
+      "time": 1796530056.8047628,
+      "score": 1570855
+    },
+    {
+      "time": 1796531474.702869,
+      "score": 134881
+    },
+    {
+      "time": 1796532894.601259,
+      "score": 561329
+    },
+    {
+      "time": 1796534308.270351,
+      "score": 319296
+    },
+    {
+      "time": 1796535725.986774,
+      "score": 176009
+    }
+  ],
+  "accounting": {
+    "units": 24564,
+    "revenue": 897605,
+    "discarded": 15,
+    "goods_spent": 0,
+    "cancel_loss": 215955.0,
+    "stockout_ticks": 20,
+    "store_ticks": 998,
+    "min_listed": 15,
+    "stores": 2,
+    "score": 176009
+  }
+}

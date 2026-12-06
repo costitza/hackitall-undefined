@@ -430,7 +430,8 @@ class BeamTradingStrategy:
                 if self.world.flags.pricing_regime_policy and ticks_left > 12:
                     # Keep MILP demand target aligned with the active pricing regime
                     if cur_rat < 4.0 and ticks_left > 120:
-                        p_tgt = max(eff_cost + 2.0, p_zone * 0.94)
+                        margin_floor_p = eff_cost + 0.25 * max(0.0, res_p - eff_cost)
+                        p_tgt = max(eff_cost + 2.0, margin_floor_p, p_zone * 0.94)
                     elif cur_rat >= 4.2 or ticks_left <= 120:
                         p_tgt = max(p_mid, p_zone * 1.07)
                     else:
@@ -503,12 +504,10 @@ class BeamTradingStrategy:
         # HTTP I/O Phase 2: Submit MILP contracts (outside world_lock!)
         if orders_to_submit and self.world.phase != "FINISHED":
             live_rtt = getattr(self.api, "last_rtt_ms", None)
-            fast_or_high_rtt = (
-                (isinstance(live_rtt, (int, float)) and live_rtt > 140.0)
-                or getattr(self.world, "tick_interval_ms", 1000.0) < 750.0
-            )
-            max_orders_submit = 2 if fast_or_high_rtt else 4
-            submit_budget_s = 0.35 if fast_or_high_rtt else 0.65
+            rtt_eff = max(15.0, float(live_rtt)) if isinstance(live_rtt, (int, float)) and live_rtt > 0 else 50.0
+            tick_ms_eff = max(200.0, float(getattr(self.world, "tick_interval_ms", 1000.0) or 1000.0))
+            max_orders_submit = max(1, min(6, int(0.60 * tick_ms_eff / rtt_eff)))
+            submit_budget_s = max(0.20, min(1.50, 0.60 * (tick_ms_eff / 1000.0)))
             submit_t0 = time.monotonic()
             submitted_count = 0
             for idx_ord, ord_item in enumerate(orders_to_submit):
@@ -524,15 +523,19 @@ class BeamTradingStrategy:
                 ):
                     self._remove_order_from_plan(planned_deliveries, ord_item)
                     continue
-                cost = ord_item.quantity_per_tick * ord_item.offered_price * ord_item.duration_ticks
+                sub_qty = ord_item.quantity_per_tick
+                cost = sub_qty * ord_item.offered_price * ord_item.duration_ticks
                 if cost > cur_bal:
-                    self._remove_order_from_plan(planned_deliveries, ord_item)
-                    continue
+                    sub_qty = int(cur_bal // max(1, ord_item.offered_price * ord_item.duration_ticks))
+                    if sub_qty < 1:
+                        self._remove_order_from_plan(planned_deliveries, ord_item)
+                        continue
+                    cost = sub_qty * ord_item.offered_price * ord_item.duration_ticks
 
                 ok, err = self.api.create_contract(
                     ord_item.supplier_id,
                     ord_item.store_id,
-                    ord_item.quantity_per_tick,
+                    sub_qty,
                     ord_item.offered_price,
                     ord_item.duration_ticks,
                 )
@@ -544,7 +547,7 @@ class BeamTradingStrategy:
                         self.world.record_optimistic_contract(
                             ord_item.supplier_id,
                             ord_item.store_id,
-                            ord_item.quantity_per_tick,
+                            sub_qty,
                             ord_item.offered_price,
                             ord_item.duration_ticks,
                             api_contract=api_c,
@@ -552,11 +555,11 @@ class BeamTradingStrategy:
                         sup_by_id = {int(s["id"]): s for s in self.world.suppliers}
                         sup = sup_by_id.get(ord_item.supplier_id)
                         if sup is not None:
-                            sup["usedCapacity"] = int(sup.get("usedCapacity", 0)) + ord_item.quantity_per_tick
+                            sup["usedCapacity"] = int(sup.get("usedCapacity", 0)) + sub_qty
                         self._optimistic_contracts.append(
                             (
                                 ord_item.store_id,
-                                ord_item.quantity_per_tick,
+                                sub_qty,
                                 ord_item.offered_price,
                                 ord_item.duration_ticks,
                                 self.world.tick + ord_item.duration_ticks,
@@ -565,7 +568,7 @@ class BeamTradingStrategy:
                         )
                         live_contracts += 1
                         log.info(
-                            f"[MILP-CONTRACT] Store {ord_item.store_id} <- {ord_item.quantity_per_tick} u/tick "
+                            f"[MILP-CONTRACT] Store {ord_item.store_id} <- {sub_qty} u/tick "
                             f"x {ord_item.duration_ticks} ticks @ {ord_item.offered_price} "
                             f"(cost={cost}, cash={self.world.balance})"
                         )
@@ -1453,9 +1456,16 @@ class BeamTradingStrategy:
             else:
                 mult = 0.94
             p_inv = int(round(zone_avg * mult))
-            # Never sell below marginal cost + 2
-            p_inv = max(min_p, min(max_p, p_inv))
-            # Protect against severe stockout without spiking above p_opt (avoids MILP starvation loop)
+            # Never sell below marginal cost + 2 or chase an aggressive rival into near-zero margin
+            margin_floor = max(min_p, int(round(eff_cost + 0.25 * max(0.0, res_p - eff_cost))))
+            # Never price so low that willing demand exceeds physical shelf capacity (prevents R6 stockout loops!)
+            if max_dem > shelf_cap:
+                shelf_floor = int(round(res_p * max(0.0, 1.0 - (shelf_cap / max_dem))))
+            else:
+                shelf_floor = min_p
+            p_inv = max(margin_floor, shelf_floor, min(max_p, p_inv))
+            p_inv = min(max_p, p_inv)
+            # Protect against stockout penalty when projected inventory cannot cover willing demand
             if max_dem > 0:
                 willing_inv = max_dem * max(0.0, 1.0 - p_inv / res_p)
                 if proj_inv < willing_inv * 0.80:

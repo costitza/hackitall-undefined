@@ -458,13 +458,15 @@ class RecedingHorizonSupplyPlanner:
         if ticks_left <= 22:
             exact_end = max(2, min(server_max_dur, ticks_left))
             durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, min(10, exact_end), exact_end)})
+        elif cur_tick <= 2 and ticks_left > 22:
+            # Startup ticks 0-2: use short 3-5 tick contracts regardless of cash so we never lock 95% cash in a
+            # large 10t queued contract that stalls and cancels at -20% penalty (live R6 finding).
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (3, min_dur)})
         elif is_scarcity_mode and world.balance >= 25_000:
-            if cur_tick <= 2:
-                # Include min_dur early in scarcity so congested queues don't lock 100% cash for 10+ ticks
-                durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 10, 20, server_max_dur)})
-            else:
-                # Allow 10t top-ups alongside 20t/server_max_dur in scarcity to avoid locking small top-ups for 20t
-                durations = sorted({max(2, min(d, server_max_dur)) for d in (10, 20, server_max_dur)})
+            # Allow 10t top-ups alongside 20t/server_max_dur in scarcity to avoid locking small top-ups for 20t
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (10, 20, server_max_dur)})
+        elif cur_tick <= 6 and world.balance < 30_000:
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (3, min_dur, 10)})
         elif world.balance < 45_000:
             durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 10, server_max_dur)})
         else:
@@ -920,6 +922,9 @@ class RecedingHorizonSupplyPlanner:
                 for t in range(tau + 2, end_t + 1):
                     arr[t] += val
 
+        max_t0_spend = max(0.0, initial_cash - eff_cash_floor)
+        max_extra_spend = max(0.0, min_lp_cash - eff_cash_floor)
+
         t0_cands = []
         for (s_idx, u_idx), dur_vals in t0_by_su.items():
             tot_val = sum(v for _, v in dur_vals)
@@ -929,12 +934,20 @@ class RecedingHorizonSupplyPlanner:
                 dur, val = dur_vals[0]
                 t0_cands.append((s_idx, u_idx, dur, val))
             else:
-                # Consolidate split durations into the dominant duration when total is small
+                # Consolidate split durations into the dominant duration ONLY if it doesn't blow up upfront cost
+                p_u = sup_profiles[u_idx]["offered_price"]
+                orig_cost = sum(v * p_u * d for d, v in dur_vals)
                 best_dur, _ = max(dur_vals, key=lambda dv: dv[1])
-                t0_cands.append((s_idx, u_idx, best_dur, tot_val))
+                consol_cost = tot_val * p_u * best_dur
+                if consol_cost <= orig_cost * 1.05 and consol_cost <= max_t0_spend:
+                    t0_cands.append((s_idx, u_idx, best_dur, tot_val))
+                else:
+                    for dur, val in sorted(dur_vals, key=lambda dv: dv[0]):
+                        if val >= 0.35:
+                            t0_cands.append((s_idx, u_idx, dur, val))
 
         # Feasible integer rounding for t=0 orders
-        # Start with floor, then greedily round up largest fractional remainders within all caps.
+        # Start with floor (strictly clamped to remaining cash budget), then greedily round up remainders.
         qty_ints: dict[tuple[int, int, int], int] = {}
         sup_used_t0 = [0] * SUP
         store_deliv_t0 = [[0] * (H + 1) for _ in range(S)]
@@ -942,13 +955,15 @@ class RecedingHorizonSupplyPlanner:
 
         frac_list = []
         for s_idx, u_idx, dur, val in t0_cands:
-            q_floor = int(math.floor(val + 1e-9))
-            frac = val - q_floor
             p_u = sup_profiles[u_idx]["offered_price"]
+            unit_cost = max(1, p_u * dur)
+            max_aff = int(max(0.0, max_t0_spend - actual_t0_spend) // unit_cost)
+            q_floor = min(int(math.floor(val + 1e-9)), max_aff)
+            frac = max(0.0, val - q_floor)
             key = (s_idx, u_idx, dur)
-            qty_ints[key] = q_floor
+            qty_ints[key] = qty_ints.get(key, 0) + q_floor
             if q_floor > 0:
-                actual_t0_spend += q_floor * p_u * dur
+                actual_t0_spend += q_floor * unit_cost
                 sup_used_t0[u_idx] += q_floor
                 end_t = min(H, dur)
                 for t in range(2, end_t + 1):
@@ -958,8 +973,6 @@ class RecedingHorizonSupplyPlanner:
                 frac_list.append((frac, seg_caps_all[s_idx][0], -p_u, s_idx, u_idx, dur))
 
         frac_list.sort(reverse=True)
-        max_t0_spend = max(0.0, initial_cash - eff_cash_floor)
-        max_extra_spend = max(0.0, min_lp_cash - eff_cash_floor)
 
         for _, _, _, s_idx, u_idx, dur in frac_list:
             p_u = sup_profiles[u_idx]["offered_price"]
@@ -999,9 +1012,11 @@ class RecedingHorizonSupplyPlanner:
         for (s_idx, u_idx, dur), q_int in qty_ints.items():
             if q_int < 1:
                 continue
-            # Avoid micro 1 u/tick or tiny churn spam on healthy stocked stores mid-game
-            if ticks_left > 15 and init_invs[s_idx] > 0.20 * shelf_caps[s_idx] and (
-                (q_int == 1 and seg_caps_all[s_idx][0] >= 25.0) or (q_int * dur < 20)
+            # Avoid micro <= 5 u/tick churn spam on stores that already have stock or active next-tick deliveries
+            avail_stock_s = init_invs[s_idx] + existing_deliv[store_ids[s_idx]][1]
+            if ticks_left > 15 and avail_stock_s > 0.15 * shelf_caps[s_idx] and (
+                (q_int <= 5 and (q_int * dur < 30 or seg_caps_all[s_idx][0] >= 25.0))
+                or (q_int * dur < 20)
             ):
                 continue
             p_u = sup_profiles[u_idx]["offered_price"]

@@ -151,15 +151,16 @@ def compute_npv_caps(
             npvs[sid] = eff_flow * est_unit_margin * ticks_eff * 0.085
 
     sorted_npvs = sorted(npvs.values(), reverse=True)
-    top_10_idx = min(len(sorted_npvs) - 1, max(0, int(len(sorted_npvs) * 0.10) - 1)) if sorted_npvs else 0
+    top_tier_frac = 0.15 if use_hub_filler_plan else 0.10
+    top_10_idx = min(len(sorted_npvs) - 1, max(0, int(len(sorted_npvs) * top_tier_frac) - 1)) if sorted_npvs else 0
     top_10_npv = sorted_npvs[top_10_idx] if sorted_npvs else 1.0
     max_npv = sorted_npvs[0] if sorted_npvs else 1.0
 
     if use_hub_filler_plan:
-        # Task 1.2: Reserve ~13.5k (13-14k) for starting a 300+ u/tick hub with short contracts
-        working_capital = min(13_500, int(balance * 0.14)) if balance >= 30_000 else int(balance * 0.18)
+        # Calibrated on live R1-R6: top hubs clear at 91.5k-93.5k; 5-6k cash suffices for 3-tick start contracts
+        working_capital = min(6_000, int(balance * 0.06)) if balance >= 30_000 else int(balance * 0.12)
         max_auction_budget = max(0, balance - working_capital)
-        top_cap_ceiling = min(max_auction_budget, int(86_500 * cap_mult))
+        top_cap_ceiling = min(max_auction_budget, int(94_000 * cap_mult))
     else:
         working_capital = min(10_000, int(balance * 0.12)) if balance >= 30_000 else int(balance * 0.15)
         max_auction_budget = max(0, balance - working_capital)
@@ -172,11 +173,11 @@ def compute_npv_caps(
             continue
         rel = npv / max(1.0, top_10_npv)
         if npv >= top_10_npv:
-            raw_cap = int(top_cap_ceiling * min(1.0, 0.85 + 0.15 * (npv / max(1.0, max_npv))))
+            raw_cap = int(top_cap_ceiling * min(1.0, 0.90 + 0.10 * (npv / max(1.0, max_npv))))
         else:
-            raw_cap = int(top_cap_ceiling * (rel ** 1.15) * 0.85)
-        # Never pay more than 22% of gross 500-tick profit V_i (ensures >=4.5x ROI and caps weak stores)
-        econ_cap = npv * 0.22 if use_real_npv else npv
+            raw_cap = int(top_cap_ceiling * (rel ** 1.10) * 0.88)
+        # Never pay more than 30% of gross 500-tick profit V_i (ensures >=3.3x ROI while competing on top hubs)
+        econ_cap = npv * 0.30 if use_real_npv else npv
         caps[sid] = max(1_000, min(top_cap_ceiling, int(round(min(raw_cap, econ_cap)))))
 
     return caps, npvs
@@ -224,7 +225,7 @@ class AuctionStrategy:
         if self._rtt_p90_ms is None:
             with self._rtt_lock:
                 if self._rtt_p90_ms is None:
-                    measured_rtt = min(450.0, max(5.0, measure_rtt_p90_ms(self.api)))
+                    measured_rtt = min(1200.0, max(5.0, measure_rtt_p90_ms(self.api)))
                     with self._state_lock():
                         self._rtt_p90_ms = measured_rtt
                         if self.world.clock_offset_ms == 0.0:
@@ -245,7 +246,7 @@ class AuctionStrategy:
 
             live_rtt = getattr(self.api, "last_rtt_ms", None)
             if isinstance(live_rtt, (int, float)) and live_rtt > 0:
-                clamped_rtt = min(450.0, max(5.0, float(live_rtt)))
+                clamped_rtt = min(1200.0, max(5.0, float(live_rtt)))
                 alpha = 0.35 if clamped_rtt > self._rtt_p90_ms else 0.03
                 self._rtt_p90_ms = (1.0 - alpha) * self._rtt_p90_ms + alpha * clamped_rtt
             if self.world.clock_offset_ms == 0.0:
@@ -270,7 +271,9 @@ class AuctionStrategy:
                 return
 
             cooldown = self.world.auction_settings.get("bidCooldownMs", 500) / 1000.0
-            if time.time() - self.last_bid_ts < cooldown + 0.03:
+            now_wall = time.time()
+            rl_until = getattr(self.api, "bid_rate_limit_until", 0.0)
+            if (isinstance(rl_until, (int, float)) and now_wall < rl_until) or (now_wall - self.last_bid_ts < cooldown + 0.03):
                 return
 
             committed = sum(
@@ -319,12 +322,22 @@ class AuctionStrategy:
                 store_surplus[s_id] = v_i - exp_p
 
             have_one = (len(owned) + leading_open) >= 1
+            spent_so_far = max(0, start_cash - (self.world.balance - committed))
+            hub_rank_cut = max(4, int(total_stores * 0.15))
+            already_has_hub = have_one and (
+                spent_so_far >= int(start_cash * 0.30)
+                or any(
+                    self.world.store_value_ranks.get(s, 999) < hub_rank_cut
+                    and npv_caps.get(s, 0) >= int(start_cash * 0.50)
+                    for s in (owned_ids | leading_ids)
+                )
+            )
             if flags.auction_hub_filler_plan:
-                # Task 1.2: Keep ~13.5k working capital for Slot 1 hub; keep >= 10k when shopping for Slot 2 filler
+                # Calibrated on live R1-R6: keep ~5.5k for short 3-tick start contracts so we can bid 92k-94k on top hubs
                 reserve_cash = (
-                    min(10_000, int(start_cash * 0.10))
-                    if have_one
-                    else min(13_500, int(start_cash * 0.14))
+                    min(5_000, int(start_cash * 0.05))
+                    if already_has_hub
+                    else min(5_500, int(start_cash * 0.055))
                 )
             else:
                 reserve_cash = 5_000 if have_one else min(10_000, int(start_cash * 0.12))
@@ -339,7 +352,7 @@ class AuctionStrategy:
             if flags.auction_firm_final_bid:
                 # Task 1.3: Single firm final bid at ~250-350ms before close (adjusted for high RTT)
                 if self._rtt_p90_ms >= 120.0:
-                    snipe_trigger_ms = min(1250.0, 320.0 + self._rtt_p90_ms * 1.60 + self._rng.uniform(-15.0, 15.0))
+                    snipe_trigger_ms = min(3500.0, 320.0 + self._rtt_p90_ms * 1.60 + self._rng.uniform(-15.0, 15.0))
                     min_send_ms = max(20.0, self._rtt_p90_ms * 0.35)
                 else:
                     snipe_trigger_ms = max(
@@ -349,7 +362,7 @@ class AuctionStrategy:
                     min_send_ms = max(20.0, self._rtt_p90_ms * 0.45 + 10.0)
             else:
                 if self._rtt_p90_ms >= 120.0:
-                    snipe_trigger_ms = min(1250.0, 320.0 + self._rtt_p90_ms * 1.60 + self._rng.uniform(-15.0, 15.0))
+                    snipe_trigger_ms = min(3500.0, 320.0 + self._rtt_p90_ms * 1.60 + self._rng.uniform(-15.0, 15.0))
                     min_send_ms = max(20.0, self._rtt_p90_ms * 0.35)
                 else:
                     snipe_trigger_ms = 140.0 + self._rtt_p90_ms * 1.15 + self._rng.uniform(-15.0, 15.0)
@@ -358,15 +371,15 @@ class AuctionStrategy:
 
             rem_caps = sorted((npv_caps.get(st.get("id"), 0) for st in unowned_stores), reverse=True)
             rem_surplus = sorted((store_surplus.get(st.get("id"), 0.0) for st in unowned_stores), reverse=True)
-            if rounds_elapsed_frac < 0.40:
-                slot1_frac = 0.20 if flags.auction_firm_final_bid else 0.18
-            elif rounds_elapsed_frac < 0.70:
-                slot1_frac = 0.38 if flags.auction_firm_final_bid else 0.35
+            if rounds_elapsed_frac < 0.45:
+                slot1_frac = 0.15 if flags.auction_hub_filler_plan else (0.20 if flags.auction_firm_final_bid else 0.18)
+            elif rounds_elapsed_frac < 0.72:
+                slot1_frac = 0.28 if flags.auction_hub_filler_plan else (0.38 if flags.auction_firm_final_bid else 0.35)
             else:
-                slot1_frac = 0.65
+                slot1_frac = 0.55 if flags.auction_hub_filler_plan else 0.65
             slot1_cut = 0
             slot1_surplus_cut = 0.0
-            if rem_caps and not have_one:
+            if rem_caps and (not have_one or (flags.auction_hub_filler_plan and not already_has_hub)):
                 k_idx = min(len(rem_caps) - 1, max(0, int(len(rem_caps) * slot1_frac) - 1))
                 slot1_cut = rem_caps[k_idx]
                 slot1_surplus_cut = rem_surplus[k_idx]
@@ -447,46 +460,92 @@ class AuctionStrategy:
                 if auc.get("currentLeader") and auc.get("currentLeader") != self.world.team_name:
                     auc["_last_rival_bid"] = high
 
+                is_filler_bid = False
                 if anti_dnq:
                     max_bid = min(self.world.balance - committed, int(self.world.balance * 0.60))
-                elif have_one:
+                elif have_one and (not flags.auction_hub_filler_plan or already_has_hub):
+                    is_filler_bid = True
                     if flags.auction_hub_filler_plan:
-                        # Task 1.2: Slot 2 = best cheap filler under ~10-17k; never overpay on slot 2
+                        # Task 1.2: Already own Hub -> close cheap filler (<=12-17k) without overpaying
                         scale = max(0.1, start_cash / 100_000.0)
                         slot2_ceiling = int((12_000 if rounds_elapsed_frac < 0.55 else 17_000) * scale)
-                        if slot2_cut > 0 and store_cap < slot2_cut and high > int(4_000 * scale):
+                        if unowned_count > 8 and slot2_cut > 0 and store_cap < slot2_cut and high > int(4_000 * scale):
                             continue
                         max_bid = min(store_cap, cash_avail, slot2_ceiling)
                     else:
                         if slot2_cut > 0 and store_cap < slot2_cut:
                             continue
-                        spent_so_far = max(0, start_cash - (self.world.balance - committed))
                         if spent_so_far > 70_000 and rounds_elapsed_frac < 0.20 and unowned_count > 12:
                             max_bid = min(store_cap, cash_avail, 12_000)
                         else:
                             max_bid = min(store_cap, cash_avail)
                 else:
-                    if flags.auction_firm_final_bid:
-                        # Task 1.3: Qualify by surplus (V_i - expected_price) OR top cap
+                    # Shopping for Hub (either 0 stores owned, or 1 cheap filler owned & still have Hub cash).
+                    # When 0 stores owned and hub_filler_plan is ON, also allow grabbing an ultra-cheap bargain
+                    # filler (<= 4.8k) first while preserving ~82k+ for the Hub in Slot 2!
+                    scale = max(0.1, start_cash / 100_000.0)
+                    sid_rank = self.world.store_value_ranks.get(sid_auc, total_stores // 2)
+                    qualifies_hub = True
+                    if flags.auction_hub_filler_plan and rounds_elapsed_frac < 0.72 and store_cap < int(start_cash * 0.35):
+                        qualifies_hub = False
+                    elif flags.auction_hub_filler_plan and rounds_elapsed_frac < 0.65:
+                        # Strictly qualify by top cap/value early so mid-tier stores (rank 14-18) don't steal the Hub slot
+                        if slot1_cut > 0 and store_cap < slot1_cut:
+                            qualifies_hub = False
+                    elif flags.auction_firm_final_bid:
                         cur_surplus = store_surplus.get(sid_auc, 0.0)
                         if slot1_cut > 0 and store_cap < slot1_cut and cur_surplus < slot1_surplus_cut:
-                            continue
+                            qualifies_hub = False
                     elif slot1_cut > 0 and store_cap < slot1_cut:
-                        continue
-                    eff_cap = store_cap
-                    if rounds_elapsed_frac < 0.35 and unowned_count > 16:
-                        comp_cnt = sum(
-                            1
-                            for st in unowned_stores
-                            if st.get("id") != sid_auc and npv_caps.get(st.get("id"), 0) >= store_cap * 0.95
-                        )
-                        if comp_cnt >= 2:
-                            wait_disc = min(0.06, 0.025 * comp_cnt)
-                            eff_cap = max(12_000, int(store_cap * (1.0 - wait_disc)))
-                        n_teams = max(len(self.world.rival_balances), len(self.world.team_display_names))
-                        if n_teams >= 6 and len(self.world.stores) >= n_teams * max_stores * 1.25:
-                            eff_cap = min(eff_cap, int(start_cash * 0.84))
-                    max_bid = min(eff_cap, cash_avail)
+                        qualifies_hub = False
+
+                    # Bargain filler before Hub: keep <= 2.8k so ~91.7k+ remains for a top Hub, and skip bottom-20% junk
+                    bargain_filler_cap = int(2_800 * scale)
+                    if not qualifies_hub:
+                        if (
+                            flags.auction_hub_filler_plan
+                            and not have_one
+                            and high < bargain_filler_cap
+                            and store_cap >= 1_000
+                            and sid_rank < max(4, int(total_stores * 0.80))
+                            and rounds_elapsed_frac >= 0.05
+                        ):
+                            is_filler_bid = True
+                            max_bid = min(store_cap, cash_avail, bargain_filler_cap)
+                        elif (
+                            flags.auction_hub_filler_plan
+                            and have_one
+                            and not already_has_hub
+                            and unowned_count <= 8
+                        ):
+                            # Late auction with only 1 cheap filler: relax hub filter so we don't sit on 95k cash
+                            max_bid = min(store_cap, cash_avail)
+                        else:
+                            continue
+                    else:
+                        eff_cap = store_cap
+                        if rounds_elapsed_frac < 0.35 and unowned_count > 16:
+                            comp_cnt = sum(
+                                1
+                                for st in unowned_stores
+                                if st.get("id") != sid_auc and npv_caps.get(st.get("id"), 0) >= store_cap * 0.95
+                            )
+                            min_comp = 5 if flags.auction_hub_filler_plan else 2
+                            if comp_cnt >= min_comp:
+                                wait_disc = (
+                                    min(0.10, 0.015 * comp_cnt)
+                                    if flags.auction_hub_filler_plan
+                                    else min(0.06, 0.025 * comp_cnt)
+                                )
+                                eff_cap = max(12_000, int(store_cap * (1.0 - wait_disc)))
+                            n_teams = max(len(self.world.rival_balances), len(self.world.team_display_names))
+                            if (
+                                not flags.auction_hub_filler_plan
+                                and n_teams >= 6
+                                and len(self.world.stores) >= n_teams * max_stores * 1.25
+                            ):
+                                eff_cap = min(eff_cap, int(start_cash * 0.84))
+                        max_bid = min(eff_cap, cash_avail)
 
                 if max_rival_cash is not None and max_rival_cash > 0:
                     max_bid = min(max_bid, max_rival_cash + 1)
@@ -507,16 +566,19 @@ class AuctionStrategy:
                         if max_rival_cash is not None and max_rival_cash > 0:
                             est_max_rival = min(est_max_rival, float(max_rival_cash + 1))
 
-                        if have_one and not anti_dnq:
-                            # Slot 2 filler: stay lean, don't blow budget above high unnecessarily
+                        if is_filler_bid and not anti_dnq:
+                            # Filler bid (whether grabbed early or as Slot 2): stay lean above high
                             est_max_rival = min(
                                 est_max_rival,
                                 max(float(high + 1_200), high * 1.40, rank_prior * 0.70),
                             )
                         else:
-                            # Slot 1 target: when value_cap >> high (e.g. 84k vs 23k), let cap & prior pull bid up
-                            # into a winning zone (e.g. 30-35k+) rather than a timid high+28%
-                            if max_bid >= high * 2.0:
+                            # Hub target: for top-tier hubs (rank < 6), commit decisively near cap to beat 92k-93k rivals;
+                            # otherwise when value_cap >> high, let cap & prior pull bid into winning zone.
+                            sid_rk_bid = self.world.store_value_ranks.get(sid_auc, 99)
+                            if flags.auction_hub_filler_plan and sid_rk_bid < max(4, int(total_stores * 0.15)):
+                                est_max_rival = max(est_max_rival, float(max_bid) * 0.985)
+                            elif max_bid >= high * 2.0:
                                 cap_pull = high + max(2_500.0, 0.18 * max(0.0, float(max_bid - high)))
                                 est_max_rival = max(est_max_rival, cap_pull)
 

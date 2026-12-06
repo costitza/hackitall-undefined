@@ -45,7 +45,8 @@ pub fn compute_store_npvs(
 
     let zone_by_id: HashMap<i64, &crate::models::Zone> =
         world.zones.iter().map(|z| (z.id, z)).collect();
-    let est_unit_margin = ((world.params.reservation_price - world.params.wholesale_avg) * 0.30).max(2.0);
+    let c_eff = (world.params.wholesale_avg * 1.075).max(1.0);
+    let res_p = world.params.reservation_price.max(c_eff + 2.0);
     let t_ticks = (world.params.playing_ticks.max(100)) as f64;
 
     let mut npvs = HashMap::with_capacity(world.stores.len());
@@ -66,9 +67,18 @@ pub fn compute_store_npvs(
         if raw_demand <= 0.0 {
             raw_demand = (st.shelf_capacity as f64) * 0.5;
         }
-        let eff_flow = raw_demand.min(st.shelf_capacity as f64);
-        // Economic NPV scaled for auction market clearing (approx 4% of gross 500-tick revenue margin)
-        let npv = eff_flow * est_unit_margin * t_ticks * 0.04;
+        // Real clearing price p* = max((R+c)/2, R*(1 - shelf/raw_demand)) with rating-growth shelf headroom
+        let shelf = (st.shelf_capacity.max(1)) as f64;
+        let dem_upside = raw_demand * 1.45;
+        let p_unc = 0.5 * (res_p + c_eff);
+        let p_clr = res_p * (1.0 - (shelf / raw_demand.max(1e-6))).max(0.0);
+        let p_star = p_unc.max(p_clr).clamp(c_eff + 0.5, res_p - 0.5);
+        let frac_p = (1.0 - p_star / res_p).max(0.0);
+        let sales_cap = 0.65 * shelf.min(raw_demand * frac_p)
+            + 0.35 * shelf.min(dem_upside * frac_p)
+            + 0.02 * shelf;
+        // Scaled economic value (25% of gross 500-tick profit -> directly comparable to auction bids)
+        let npv = ((p_star - c_eff).max(0.0) * sales_cap * t_ticks) * 0.25;
         npvs.insert(st.id, npv.max(1_000.0));
     }
     npvs
@@ -116,8 +126,42 @@ pub fn solve_auction_mc(
         return None;
     }
 
+    let npvs = compute_store_npvs(world, &owned_or_leading);
+
+    // Rank all stores by NPV descending so we know top-15% hubs vs cheap fillers
+    let mut all_ranked: Vec<(i64, f64)> = world
+        .stores
+        .iter()
+        .map(|s| (s.id, npvs.get(&s.id).copied().unwrap_or(1_000.0)))
+        .collect();
+    all_ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    let mut rank_of: HashMap<i64, usize> = HashMap::with_capacity(all_ranked.len());
+    for (rk, (sid, _)) in all_ranked.iter().enumerate() {
+        rank_of.insert(*sid, rk);
+    }
+    let hub_rank_cut = ((all_ranked.len() as f64 * 0.15).ceil() as usize).max(4);
+    let top_hub_npv_floor = all_ranked
+        .get(hub_rank_cut.saturating_sub(1).min(all_ranked.len().saturating_sub(1)))
+        .map(|x| x.1)
+        .unwrap_or(50_000.0);
+
     let have_one = (owned_count + leading_count) >= 1;
-    let working_reserve = if have_one { 8_000 } else { 18_000.min((world.balance as f64 * 0.20) as i64) };
+    let start_cash_est = world.balance.max(100_000) as f64;
+    let scale = (start_cash_est / 100_000.0).max(0.1);
+    let spent_est = (100_000i64 - (world.balance - committed)).max(0);
+    let already_has_hub = have_one
+        && (spent_est >= 30_000
+            || owned_or_leading.iter().any(|sid| {
+                rank_of.get(sid).copied().unwrap_or(999) < hub_rank_cut
+                    && npvs.get(sid).copied().unwrap_or(0.0) >= top_hub_npv_floor
+            }));
+
+    // Calibrated on live R1-R6: reserve ~5.5k (5k for slot 2 after hub) so we can bid 92k-94k on top hubs
+    let working_reserve = if already_has_hub {
+        (5_000.0 * scale).round() as i64
+    } else {
+        ((5_500.0 * scale).round() as i64).min((world.balance as f64 * 0.06) as i64)
+    };
     let cash_avail = (world.balance - committed - working_reserve).max(0);
     if cash_avail <= 0 {
         return None;
@@ -138,8 +182,6 @@ pub fn solve_auction_mc(
         .map(|r| r.balance)
         .max();
 
-    let npvs = compute_store_npvs(world, &owned_or_leading);
-
     let unowned_stores: Vec<&crate::models::Store> =
         world.stores.iter().filter(|s| s.owner.is_none()).collect();
     let unowned_count = unowned_stores.len() as i32;
@@ -147,13 +189,19 @@ pub fn solve_auction_mc(
     let elapsed_frac = 1.0 - ((unowned_count as f64) / total_stores);
     let anti_dnq = (owned_count + leading_count == 0) && (unowned_count <= 6);
 
-    // Quality filter for Slot 1 so we don't waste Slot 1 on mediocre early lots
+    // Quality filter for Hub slot so we don't waste Hub cash on mediocre early lots
     let mut sorted_rem_npvs: Vec<f64> = unowned_stores
         .iter()
         .map(|s| npvs.get(&s.id).copied().unwrap_or(10_000.0))
         .collect();
     sorted_rem_npvs.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let slot1_frac = if elapsed_frac < 0.40 { 0.20 } else { 0.35 };
+    let slot1_frac = if elapsed_frac < 0.45 {
+        0.15
+    } else if elapsed_frac < 0.72 {
+        0.28
+    } else {
+        0.55
+    };
     let slot1_cut = if !sorted_rem_npvs.is_empty() {
         let idx = ((sorted_rem_npvs.len() as f64 * slot1_frac).ceil() as usize)
             .saturating_sub(1)
@@ -172,10 +220,23 @@ pub fn solve_auction_mc(
 
     let lot = *candidates.first()?;
     let lot_npv = npvs.get(&lot.store_id).copied().unwrap_or(15_000.0);
+    let lot_rank = rank_of.get(&lot.store_id).copied().unwrap_or(all_ranked.len() / 2);
 
-    // Skip weak Slot 1 lots early unless anti-DNQ
-    if !have_one && !anti_dnq && unowned_count > 10 && lot_npv < slot1_cut {
-        return None;
+    // Symmetric Hub + Filler:
+    // - If we don't have a hub yet and lot is below slot1_cut: either grab as cheap bargain filler (<=2.8k,
+    //   skipping bottom-20% junk, only when elapsed_frac >= 0.05 & !have_one) or skip!
+    let bargain_cap = (2_800.0 * scale).round() as i64;
+    let mut is_filler_bid = already_has_hub;
+    if !already_has_hub && !anti_dnq && unowned_count > 8 && lot_npv < slot1_cut {
+        if !have_one
+            && elapsed_frac >= 0.05
+            && lot.current_high_bid < bargain_cap
+            && lot_rank < ((total_stores * 0.80).ceil() as usize).max(4)
+        {
+            is_filler_bid = true;
+        } else {
+            return None;
+        }
     }
 
     let remaining_npvs: Vec<f64> = unowned_stores
@@ -240,18 +301,28 @@ pub fn solve_auction_mc(
 
     let ev_wait = ev_wait_sum / (num_rollouts as f64);
 
-    // Optimal stopping threshold: strong option preservation for Slot 1, agile for Slot 2
-    let option_discount = if have_one { 0.45 } else { 0.85 };
-    let mut b_max = if !have_one && !anti_dnq && unowned_count > 10 && lot_npv >= slot1_cut {
-        // For top-tier Slot 1 targets, allow bidding up to full auction budget (82k * cap_mult)
-        let mc_cap = ((lot_npv - ev_wait * 0.25) * cap_mult).round() as i64;
-        mc_cap.max(((82_000.0 * cap_mult) as i64).min(cash_avail))
+    // Optimal stopping threshold: compete up to 94k for top-15% Hubs, stay lean on fillers
+    let option_discount = if is_filler_bid { 0.45 } else { 0.65 };
+    let mut b_max = if is_filler_bid {
+        if !have_one {
+            bargain_cap.min(cash_avail)
+        } else {
+            let slot2_ceil = ((if elapsed_frac < 0.55 { 12_000.0 } else { 17_000.0 }) * scale).round() as i64;
+            let mc_cap = ((lot_npv - ev_wait * option_discount) * cap_mult).round() as i64;
+            mc_cap.max(3_000).min(slot2_ceil).min(cash_avail)
+        }
+    } else if !anti_dnq && lot_npv >= slot1_cut {
+        // Top-tier Hub target: allow bidding up to 94k * cap_mult (within cash_avail) to beat 92k-93k rivals
+        let top_ceil = ((94_000.0 * scale * cap_mult).round() as i64).min(cash_avail);
+        let mc_cap = ((lot_npv - ev_wait * 0.20) * cap_mult).round() as i64;
+        if lot_rank < hub_rank_cut {
+            top_ceil.min((lot_npv * 1.25).round() as i64).max(mc_cap.min(top_ceil))
+        } else {
+            mc_cap.min(top_ceil)
+        }
     } else {
         ((lot_npv - ev_wait * option_discount) * cap_mult).round() as i64
     };
-    if have_one && elapsed_frac < 0.25 && unowned_count > 10 {
-        b_max = b_max.min(8_000);
-    }
     b_max = b_max.min(cash_avail);
 
     if anti_dnq {
@@ -266,22 +337,59 @@ pub fn solve_auction_mc(
 
     let high = lot.current_high_bid;
     let ms_rem = (lot.ends_at_epoch_ms - now_ms) as f64;
-    let snipe_trigger_ms = 140.0 + rtt_p90_ms;
+    let snipe_trigger_ms = if rtt_p90_ms >= 120.0 {
+        (320.0 + rtt_p90_ms * 1.60).min(3500.0)
+    } else {
+        (260.0 + rtt_p90_ms * 0.90).clamp(250.0, 350.0)
+    };
+    let min_send_ms = if rtt_p90_ms >= 120.0 {
+        (rtt_p90_ms * 0.35).max(20.0)
+    } else {
+        (rtt_p90_ms * 0.45 + 10.0).max(20.0)
+    };
     let step = ((b_max as f64) * 0.04).round().clamp(150.0, 800.0) as i64;
 
-    let offer_bid = if ms_rem <= snipe_trigger_ms {
+    let mut offer_bid = if !is_filler_bid && !anti_dnq && lot_rank < hub_rank_cut {
+        // Firm decisive final bid on top-15% hub (~98.5% of b_max) to win against 92k-93k rivals
+        ((b_max as f64) * 0.985).round() as i64
+    } else if is_filler_bid && !anti_dnq {
+        // Lean filler bid: don't overpay above current high
+        let lean = ((high as f64 * 1.35).max((high + 900) as f64)).round() as i64;
+        lean.max(high + step).min(b_max)
+    } else {
         let headroom = (b_max - high).max(0) as f64;
-        let jump = if anti_dnq || (!have_one && b_max >= 50_000) {
+        let jump = if anti_dnq || b_max >= 50_000 {
             (headroom * 0.85).max((high as f64) * 0.40).max(2500.0)
         } else {
             (headroom * 0.65).max((high as f64) * 0.30).max(1200.0)
         } as i64;
         (high + jump.max(step)).min(b_max)
-    } else {
-        (high + step).max((b_max as f64 * 0.25) as i64).min(b_max)
     };
+    offer_bid = offer_bid.clamp(high + 1, b_max.max(high + 1)).min(b_max);
 
-    let should_bid_now = offer_bid > high && ms_rem >= (rtt_p90_ms + 10.0) && ms_rem <= 3500.0;
+    // Deterministic non-round anti-tie jitter (avoid multiples of 10, strictly in (high, b_max])
+    if offer_bid > high && b_max > high + 2 {
+        let mut jitter_rng = FastRng(
+            (lot.round_id as u64).wrapping_mul(0x9e3779b97f4a7c15) ^ (now_ms as u64 >> 8),
+        );
+        let delta = ((jitter_rng.next_u64() % 73) as i64 + 1)
+            * if jitter_rng.next_u64() % 2 == 0 { 1 } else { -1 };
+        let cand = (offer_bid + delta).clamp(high + 1, b_max);
+        offer_bid = if cand % 10 == 0 {
+            if cand + 1 <= b_max {
+                cand + 1
+            } else if cand - 1 > high {
+                cand - 1
+            } else {
+                cand
+            }
+        } else {
+            cand
+        };
+    }
+
+    // Single firm snipe window only (eliminates early 3500ms bid telegraphing)
+    let should_bid_now = offer_bid > high && ms_rem >= min_send_ms && ms_rem <= snipe_trigger_ms;
     let ev_buy_now = lot_npv - (offer_bid as f64);
 
     Some(AuctionDecision {

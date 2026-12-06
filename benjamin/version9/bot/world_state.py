@@ -1,6 +1,7 @@
 import json
 import logging
 import os
+import statistics
 import time
 
 from bot.api_client import GameAPI
@@ -65,8 +66,9 @@ class WorldState:
         self.open_auctions: dict[int, dict] = {}
         self.contracts: dict[int, dict] = {}
 
-        # Timing & clock skew
+        # Timing & clock skew (median filter + close-error telemetry)
         self.clock_offset_ms: float = 0.0
+        self._clock_samples_ms: list[float] = []
         self.measured_tick_interval_ms: float = 500.0
         self._last_tick_mono: float | None = None
 
@@ -165,6 +167,26 @@ class WorldState:
     def server_now_ms(self) -> int:
         return int(time.time() * 1000.0 + self.clock_offset_ms)
 
+    def add_clock_offset_sample(self, sample_ms: float, max_samples: int = 15, max_jump_ms: float = 2500.0):
+        if not (-86_400_000.0 <= sample_ms <= 86_400_000.0):
+            return
+        if len(self._clock_samples_ms) >= 3:
+            med = statistics.median(self._clock_samples_ms)
+            if abs(sample_ms - med) > max_jump_ms:
+                sample_ms = med + (max_jump_ms if sample_ms > med else -max_jump_ms)
+        self._clock_samples_ms.append(float(sample_ms))
+        if len(self._clock_samples_ms) > max_samples:
+            self._clock_samples_ms = self._clock_samples_ms[-max_samples:]
+        self.clock_offset_ms = float(statistics.median(self._clock_samples_ms))
+
+    def record_auction_close_error(self, ends_at_epoch_ms: int, local_close_ms: float):
+        if ends_at_epoch_ms <= 0:
+            return
+        predicted_close_local = ends_at_epoch_ms - self.clock_offset_ms
+        err_ms = local_close_ms - predicted_close_local
+        if abs(err_ms) < 60_000.0:
+            self.add_clock_offset_sample(ends_at_epoch_ms - (local_close_ms - 50.0))
+
     def load_inter_round_memory(self):
         if not self.state_file or not os.path.exists(self.state_file):
             return
@@ -251,7 +273,16 @@ class WorldState:
         if isinstance(gs.get("leaderboard"), list):
             self.update_leaderboard(gs["leaderboard"])
 
-        for z in gs.get("zones", []):
+        gs_zones = gs.get("zones", [])
+        if gs_zones:
+            valid_zids = {int(z.get("id") or z.get("zoneId")) for z in gs_zones}
+            for old_zid in list(self.zones.keys()):
+                if old_zid not in valid_zids:
+                    old_z = self.zones.pop(old_zid, None)
+                    if old_z and old_z.get("name"):
+                        self.zone_name_to_id.pop(old_z["name"], None)
+                    self.zone_stats.pop(old_zid, None)
+        for z in gs_zones:
             z_id = int(z.get("id") or z.get("zoneId"))
             z_name = z.get("name", f"Zone-{z_id}")
             store_ids = [int(s["id"]) if isinstance(s, dict) else int(s) for s in (z.get("storeIds") or z.get("stores") or [])]
@@ -263,7 +294,13 @@ class WorldState:
             }
             self.zone_name_to_id[z_name] = z_id
 
-        for st in gs.get("stores", []):
+        gs_stores = gs.get("stores", [])
+        if gs_stores:
+            valid_sids = {int(st.get("id") or st.get("storeId")) for st in gs_stores}
+            for old_sid in list(self.stores.keys()):
+                if old_sid not in valid_sids:
+                    self.stores.pop(old_sid, None)
+        for st in gs_stores:
             sid = int(st.get("id") or st.get("storeId"))
             if sid not in self.stores:
                 if "name" in st and "shelfCapacity" in st:

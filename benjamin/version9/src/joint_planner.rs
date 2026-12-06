@@ -26,15 +26,17 @@ fn concave_rating_weight(rating: f64, ticks_left: i32, cash_survival: bool) -> f
     if cash_survival {
         return 0.15;
     }
-    if rating < 2.2 {
-        1.10
-    } else if rating < 4.3 {
-        0.65
-    } else if rating < 4.75 {
-        0.35
+    // Faster harvest taper above 3.85 so high-rating stores monetize margin instead of pricing at 30-31
+    if rating < 2.5 {
+        0.95
+    } else if rating < 3.85 {
+        0.55
+    } else if rating < 4.25 {
+        0.25
+    } else if rating < 4.65 {
+        0.08
     } else {
-        // Near ceiling: harvest margin instead of over-investing in 4.98 rating
-        0.10
+        0.0
     }
 }
 
@@ -86,7 +88,7 @@ fn build_price_candidates(
         // Park at ceil(R) when shelf+deliveries == 0 -> willingDemand == 0 -> zero stockout penalty!
         return vec![ceil_r.max(1)];
     }
-    let min_p = if ticks_left > 12 {
+    let mut min_p = if ticks_left > 12 {
         (params.lowest_supplier_price + 2).max(1)
     } else {
         (params.lowest_supplier_price + 1).max(1)
@@ -94,6 +96,11 @@ fn build_price_candidates(
     let max_p = (ceil_r - 1).max(min_p);
 
     let (max_dem, z_info) = estimate_store_zone_demand(store, rating, zones, zone_spy_map, params);
+    // Avoid suicidal prices below physical shelf clearing price in mid-game (prevents R4 128 stockouts at p=30)
+    if ticks_left > 12 && max_dem > (store.shelf_capacity as f64) && store.shelf_capacity > 0 {
+        let p_shelf_floor = (res_p * (1.0 - (store.shelf_capacity as f64) / max_dem).max(0.0)).round() as i64;
+        min_p = min_p.max((p_shelf_floor - 1).min(max_p));
+    }
     let mut cands = BTreeSet::new();
 
     // Grid step=2 between min_p and max_p
@@ -267,6 +274,81 @@ pub fn solve_joint_plan(
     let init_invs: Vec<i64> = my_stores.iter().map(|s| s.inventory).collect();
     let init_rats: Vec<f64> = my_stores.iter().map(|s| s.rating).collect();
 
+    // Endgame exact liquidation clearing (ticks_left <= 12): sell all remaining shelf + incoming deliveries
+    // at highest profitable price instead of leaving 250+ unsold units valued at wholesale at tick 499!
+    if ticks_left <= 12 {
+        let res_p = world.params.reservation_price;
+        let ceil_r = (res_p.ceil() as i64).max(1);
+        let min_liq_p = (world.params.lowest_supplier_price + 1).max(1);
+        let max_liq_p = (ceil_r - 1).max(min_liq_p);
+        let mut end_prices = Vec::with_capacity(my_stores.len());
+        for (si, st) in my_stores.iter().enumerate() {
+            let mut rem_deliv = 0i64;
+            for t in (world.tick + 1)..=world.params.playing_ticks {
+                for c in &world.contracts {
+                    if c.store_id == st.id
+                        && c.status == ContractStatus::ACTIVE
+                        && c.start_tick.unwrap_or(t) < t
+                        && c.end_tick >= t
+                    {
+                        rem_deliv += c.quantity_per_tick;
+                    }
+                }
+            }
+            let total_avail = init_invs[si] + rem_deliv;
+            let next_deliv: i64 = world
+                .contracts
+                .iter()
+                .filter(|c| {
+                    c.store_id == st.id
+                        && c.status == ContractStatus::ACTIVE
+                        && c.start_tick.unwrap_or(world.tick + 1) < world.tick + 1
+                        && c.end_tick >= world.tick + 1
+                })
+                .map(|c| c.quantity_per_tick)
+                .sum();
+            let avail_now = (init_invs[si] + next_deliv).min(st.shelf_capacity);
+            if avail_now <= 0 {
+                end_prices.push(PlannedPriceAction { store_id: st.id, price: ceil_r });
+                continue;
+            }
+            let (max_dem, _) = estimate_store_zone_demand(st, init_rats[si], &zones_by_store[si], &zone_spy_map, &world.params);
+            let mut best_p = max_liq_p;
+            let mut best_val = -1.0f64;
+            let inv_salvage = world.params.lowest_supplier_price as f64;
+            for p in min_liq_p..=max_liq_p {
+                let willing_per_tick = java_round(max_dem * (1.0 - (p as f64) / res_p).max(0.0)).max(0);
+                let total_sold = total_avail.min(willing_per_tick * (ticks_left as i64));
+                let leftover = (total_avail - total_sold).max(0);
+                let val = (total_sold as f64) * (p as f64) + (leftover as f64) * inv_salvage;
+                if val > best_val {
+                    best_val = val;
+                    best_p = p;
+                }
+            }
+            end_prices.push(PlannedPriceAction { store_id: st.id, price: best_p });
+        }
+        return PlanResult {
+            prices: end_prices,
+            contracts: Vec::new(),
+            objective_score: 0.0,
+            nodes_evaluated: my_stores.len(),
+            elapsed_ms: t_start.elapsed().as_secs_f64() * 1000.0,
+        };
+    }
+
+    // Precompute capacity-bound flag per store: extra rating has 0 value when max_dem(p_mid) > shelf_capacity!
+    let p_mid_ref = 0.5 * (world.params.reservation_price + (world.params.lowest_supplier_price as f64));
+    let is_cap_bound: Vec<bool> = my_stores
+        .iter()
+        .enumerate()
+        .map(|(si, st)| {
+            let (md, _) = estimate_store_zone_demand(st, init_rats[si], &zones_by_store[si], &zone_spy_map, &world.params);
+            let dem_mid = md * (1.0 - p_mid_ref / world.params.reservation_price.max(1.0)).max(0.0);
+            dem_mid > (st.shelf_capacity as f64)
+        })
+        .collect();
+
     let mut nodes_evaluated = 0usize;
     let contracts = &world.contracts;
     let cash = world.balance;
@@ -309,9 +391,10 @@ pub fn solve_joint_plan(
                     &zone_spy_map,
                     &world.params,
                 );
-                let tv = if (p as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+                let tv = if !is_cap_bound[si] && (p as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
                     let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
-                    let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
+                    let to_cap = ((5.0 - init_rats[si]).max(0.0) / 0.008).min(75.0);
+                    let eff_h = ((ticks_left - 1).max(0) as f64).min(to_cap);
                     (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w
                 } else {
                     0.0
@@ -371,9 +454,10 @@ pub fn solve_joint_plan(
             sim_cash += rev;
             next_invs.push(inv_e);
             next_rats.push(new_r);
-            if (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+            if !is_cap_bound[si] && (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
                 let r_w = concave_rating_weight(init_rats[si], ticks_left, cash_survival);
-                let eff_h = ((ticks_left - 1).max(0).min(140)) as f64;
+                let to_cap = ((5.0 - init_rats[si]).max(0.0) / 0.008).min(75.0);
+                let eff_h = ((ticks_left - 1).max(0) as f64).min(to_cap);
                 tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
             }
         }
@@ -511,9 +595,10 @@ pub fn solve_joint_plan(
                         sim_cash += rev;
                         next_invs.push(inv_e);
                         next_rats.push(new_r);
-                        if (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
+                        if !is_cap_bound[si] && (p_vec[si] as f64) >= (world.params.lowest_supplier_price as f64) * 1.10 + 2.0 {
                             let r_w = concave_rating_weight(node.ratings[si], rem_ticks, cash_survival);
-                            let eff_h = ((rem_ticks - 1).max(0).min(140)) as f64;
+                            let to_cap = ((5.0 - node.ratings[si]).max(0.0) / 0.008).min(75.0);
+                            let eff_h = ((rem_ticks - 1).max(0) as f64).min(to_cap);
                             tv_sum += (new_r - init_rats[si]) * cpr * world.params.demand_per_customer * ref_margin * eff_h * r_w;
                         }
                     }
