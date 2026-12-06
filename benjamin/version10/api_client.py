@@ -30,6 +30,9 @@ class GameAPI:
         self.api_key = api_key
         self._local = threading.local()
         self.last_server_offset_ms: float | None = None
+        self.last_rtt_ms: float | None = None
+        self.last_status: int | None = None
+        self.last_created_contract: dict | None = None
 
     def _new_conn(self, timeout: float = 5.0) -> http.client.HTTPConnection:
         if self.scheme == "https":
@@ -90,6 +93,22 @@ class GameAPI:
                 t1_ms = time.time() * 1000.0
                 raw = resp.read().decode("utf-8", errors="replace")
                 resp_headers = {k.lower(): v for k, v in resp.getheaders()}
+                self.last_rtt_ms = max(1.0, t1_ms - t0_ms)
+                self.last_status = resp.status
+                date_hdr = resp_headers.get("date")
+                if date_hdr:
+                    try:
+                        dt = email.utils.parsedate_to_datetime(date_hdr)
+                        server_mid_ms = dt.timestamp() * 1000.0 + 500.0
+                        local_mid_ms = 0.5 * (t0_ms + t1_ms)
+                        sample_off = server_mid_ms - local_mid_ms
+                        if abs(sample_off) > 800.0:
+                            if self.last_server_offset_ms is None:
+                                self.last_server_offset_ms = sample_off
+                            else:
+                                self.last_server_offset_ms = 0.7 * self.last_server_offset_ms + 0.3 * sample_off
+                    except Exception:
+                        pass
                 return resp.status, resp_headers, raw
             except (http.client.HTTPException, OSError) as err:
                 last_err = err
@@ -179,6 +198,7 @@ class GameAPI:
             "offeredPrice": int(offered_price),
             "durationTicks": int(duration_ticks),
         }
+        self.last_created_contract = None
         status, headers, raw = self._request("POST", "/contracts", payload=payload, timeout=3.0)
         if status == 429:
             try:
@@ -189,6 +209,12 @@ class GameAPI:
         if not (200 <= status < 300):
             log.warning(f"Contract rejected ({status}): {raw}")
             return False, raw
+        try:
+            parsed = json.loads(raw) if raw else None
+            if isinstance(parsed, dict):
+                self.last_created_contract = parsed
+        except Exception:
+            pass
         return True, ""
 
     def cancel_contract(self, contract_id: int) -> bool:

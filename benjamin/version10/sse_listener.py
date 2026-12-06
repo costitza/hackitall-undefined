@@ -65,60 +65,136 @@ class SSEListener:
         self._got_market = False
         self._got_contracts = False
         self._seen_auction_rounds: set[int] = set()
+        self._trade_wakeup = threading.Event()
+        self._pending_auction_sync = False
+        self._last_tick_mono: float | None = None
+        if getattr(self.auction_strat, "world_lock", None) is None:
+            self.auction_strat.world_lock = self.lock
+        if getattr(self.trading_strat, "world_lock", None) is None:
+            self.trading_strat.world_lock = self.lock
 
-    def _run_pending_trading_locked(self):
-        if self._pending_tick is None or self.world.phase != "PLAYING":
-            return
+    def _reset_for_new_game_locked(self):
+        self.world.stores.clear()
+        self.world.contracts.clear()
+        self.world.open_auctions.clear()
+        self.world.tick = 0
+        self.world.last_spend_tick = -1
+        self._acted_tick0 = False
         self._pending_tick = None
+        self.auction_strat._seen_round_ids.clear()
+        self.auction_strat._total_auction_rounds_est = 0
+        self.auction_strat._probed_rounds.clear()
+
+    def _run_pending_trading(self):
+        with self.lock:
+            if self._pending_tick is None or self.world.phase != "PLAYING":
+                return
+            self._pending_tick = None
         self.trading_strat.decide_and_act()
+
+    def _sync_after_auction(self):
+        try:
+            me = self.api.get_me()
+            gs = self.api.get_game_state()
+        except Exception:
+            me, gs = None, None
+        with self.lock:
+            if isinstance(me, dict) and "balance" in me:
+                self.world.balance = int(me["balance"])
+            if isinstance(gs, dict):
+                self.world.update_from_game_state(gs, self.api)
+                self.world.compute_store_potentials()
+        self._set_initial_auction_prices()
 
     def _auction_timer_loop(self):
         while not self._stop_event.is_set():
-            sleep_s = 0.02 if self.world.phase == "AUCTION" else 0.05
-            time.sleep(sleep_s)
             with self.lock:
-                if self.world.phase == "AUCTION" and self.world.open_auctions:
-                    try:
-                        self.auction_strat.decide_and_act()
-                    except Exception as e:
-                        log.debug(f"Auction timer error: {e}")
-                elif (
-                    self.world.phase == "PLAYING"
-                    and self._pending_tick is not None
-                    and (time.monotonic() - self._pending_since) >= 0.15
-                ):
-                    try:
-                        self._run_pending_trading_locked()
-                    except Exception as e:
-                        log.error(f"Trading timer error: {e}")
+                phase = self.world.phase
+                tick_int_ms = self.world.tick_interval_ms
+            if phase == "PLAYING":
+                self._trade_wakeup.wait(timeout=0.04 if tick_int_ms < 750.0 else 0.05)
+                self._trade_wakeup.clear()
+            else:
+                sleep_s = 0.02 if phase == "AUCTION" else 0.05
+                time.sleep(sleep_s)
 
-    def _set_initial_auction_prices_locked(self):
+            do_sync = False
+            do_auction = False
+            do_trade = False
+            with self.lock:
+                if self._pending_auction_sync:
+                    self._pending_auction_sync = False
+                    do_sync = True
+                if self.world.phase == "AUCTION" and self.world.open_auctions:
+                    do_auction = True
+                elif self.world.phase == "PLAYING" and self._pending_tick is not None:
+                    wait_ready_s = 0.075 if self.world.tick_interval_ms < 750.0 else 0.15
+                    ready = (self._got_market and self._got_contracts) or (
+                        (time.monotonic() - self._pending_since) >= wait_ready_s
+                    )
+                    if ready:
+                        do_trade = True
+
+            if do_sync:
+                try:
+                    self._sync_after_auction()
+                except Exception as e:
+                    log.debug(f"Auction sync error: {e}")
+            if do_auction:
+                try:
+                    self.auction_strat.decide_and_act()
+                except Exception as e:
+                    log.debug(f"Auction timer error: {e}")
+            if do_trade:
+                try:
+                    self._run_pending_trading()
+                except Exception as e:
+                    log.error(f"Trading timer error: {e}")
+
+    def _set_initial_auction_prices(self):
         """Immediately price newly won stores at ~0.6 * R so tick 1-2 never sells at 0."""
-        init_p = max(1, int(round(self.world.reservation_price * 0.6)))
-        for st in self.world.my_stores():
-            if st.get("price", 0) <= 0:
-                if self.api.set_price(st["id"], init_p):
-                    st["price"] = init_p
-                    log.info(f"[AUCTION] Pre-priced newly won store '{st['name']}' at {init_p} (0.6*R)")
+        to_price: list[tuple[int, str, int]] = []
+        with self.lock:
+            init_p = max(1, int(round(self.world.reservation_price * 0.6)))
+            for st in self.world.my_stores():
+                if st.get("price", 0) <= 0:
+                    to_price.append((st["id"], st.get("name", str(st["id"])), init_p))
+        for sid, sname, init_p in to_price:
+            if self.world.phase not in ("AUCTION", "PLAYING"):
+                return
+            if self.api.set_price(sid, init_p):
+                with self.lock:
+                    if sid in self.world.stores:
+                        self.world.stores[sid]["price"] = init_p
+                log.info(f"[AUCTION] Pre-priced newly won store '{sname}' at {init_p} (0.6*R)")
 
     def run(self):
         timer_thread = threading.Thread(target=self._auction_timer_loop, daemon=True)
         timer_thread.start()
 
         backoff = 1.0
+        waited_finished = False
         try:
             while not self._stop_event.is_set():
                 conn = None
                 try:
                     with self.lock:
+                        if waited_finished:
+                            self._reset_for_new_game_locked()
                         self.world.load_initial(self.api)
-                        log.info(
-                            f"Connected as '{self.world.team_name}' | Phase={self.world.phase} | "
-                            f"Balance={self.world.balance} | ResPrice={self.world.reservation_price:.1f} | "
-                            f"SupplyRatio={self.world.supply_demand_ratio():.2f}"
-                        )
                         if self.world.phase == "FINISHED":
-                            return
+                            if not waited_finished:
+                                log.info(
+                                    f"Connected as '{self.world.team_name}' | Phase=FINISHED; keeping SSE stream open for next round..."
+                                )
+                                waited_finished = True
+                        else:
+                            waited_finished = False
+                            log.info(
+                                f"Connected as '{self.world.team_name}' | Phase={self.world.phase} | "
+                                f"Balance={self.world.balance} | ResPrice={self.world.reservation_price:.1f} | "
+                                f"SupplyRatio={self.world.supply_demand_ratio():.2f}"
+                            )
 
                     conn, resp = self.api.open_sse_stream(timeout=60.0)
                     backoff = 1.0
@@ -151,10 +227,29 @@ class SSEListener:
             self._stop_event.set()
 
     def _dispatch_event(self, event_type: str, data: dict) -> bool:
+        finished_leaderboard = None
+        entered_auction = False
+        closed_sync_needed = False
+        run_auction_now = False
+        reset_from_finished = False
+
         with self.lock:
             if event_type == "tick":
-                self.world.tick = int(data.get("tick") or self.world.tick)
+                now_m = time.monotonic()
+                if self._last_tick_mono is not None and self.world.phase == "PLAYING":
+                    dt_ms = (now_m - self._last_tick_mono) * 1000.0
+                    if 150.0 <= dt_ms <= 5000.0:
+                        self.world.tick_interval_ms = 0.7 * self.world.tick_interval_ms + 0.3 * dt_ms
+                self._last_tick_mono = now_m
+
+                prev_phase = self.world.phase
+                raw_tick = data.get("tick")
+                if raw_tick is not None:
+                    self.world.tick = int(raw_tick)
                 self.world.phase = data.get("phase", self.world.phase)
+                if prev_phase == "FINISHED" and self.world.phase in ("LOBBY", "AUCTION", "PLAYING"):
+                    self._reset_for_new_game_locked()
+                    reset_from_finished = True
                 leaderboard = data.get("leaderboard", [])
                 if leaderboard:
                     self.world.update_leaderboard(leaderboard)
@@ -162,27 +257,18 @@ class SSEListener:
                 if self.world.phase == "PLAYING":
                     if self.world.tick == 0:
                         self._acted_tick0 = True
-                        self.trading_strat.decide_and_act()
-                    else:
-                        self._pending_tick = self.world.tick
-                        self._pending_since = time.monotonic()
-                        self._got_market = False
-                        self._got_contracts = False
-                elif self.world.phase == "FINISHED":
-                    try:
-                        self.world.update_from_game_state(self.api.get_game_state(), self.api)
-                    except Exception:
-                        pass
-                    self.world.save_inter_round_memory()
-                    log.info(
-                        f"Game finished! NetWorth={self.world.net_worth} | Cash={self.world.balance}"
-                    )
-                    for idx, row in enumerate(leaderboard, start=1):
-                        tname = row.get("teamName", "")
-                        dname = self.world.team_display_names.get(tname) or tname
-                        marker = " <== us" if tname == self.world.team_name else ""
-                        log.info(f"   {idx}. {dname:<16} score {row.get('score', 0)}{marker}")
-                    return True
+                    self._pending_tick = self.world.tick
+                    self._pending_since = now_m
+                    self._got_market = False
+                    self._got_contracts = False
+                    if self.world.tick == 0:
+                        self._got_market = True
+                        self._got_contracts = True
+                        self._trade_wakeup.set()
+                elif self.world.phase == "FINISHED" and prev_phase != "FINISHED":
+                    self._pending_tick = None
+                    self._trade_wakeup.set()
+                    finished_leaderboard = leaderboard
 
             elif event_type == "market":
                 for st in data.get("stores", []):
@@ -198,23 +284,26 @@ class SSEListener:
 
                 if self.world.phase == "PLAYING" and self.world.tick == 0 and not self._acted_tick0:
                     self._acted_tick0 = True
-                    self.trading_strat.decide_and_act()
+                    self._pending_tick = 0
+                    self._pending_since = time.monotonic()
+                    self._got_market = True
+                    self._got_contracts = True
+                    self._trade_wakeup.set()
                 elif self.world.phase == "PLAYING" and self._pending_tick is not None:
                     self._got_market = True
                     if self._got_contracts:
-                        self._run_pending_trading_locked()
+                        self._trade_wakeup.set()
 
             elif event_type == "contracts":
-                for c in data.get("contracts", []):
-                    cid = c.get("id") or c.get("contractId")
-                    if cid is not None:
-                        self.world.contracts[cid] = c
-                for cid in data.get("expired", []) + data.get("cancelled", []):
-                    self.world.contracts.pop(cid, None)
+                self.world.reconcile_contracts_from_sse(
+                    data.get("contracts", []),
+                    data.get("expired", []),
+                    data.get("cancelled", []),
+                )
                 if self.world.phase == "PLAYING" and self._pending_tick is not None:
                     self._got_contracts = True
                     if self._got_market:
-                        self._run_pending_trading_locked()
+                        self._trade_wakeup.set()
 
             elif event_type == "zone-stats":
                 zones_list = data if isinstance(data, list) else data.get("zones", [])
@@ -222,44 +311,45 @@ class SSEListener:
 
             elif event_type == "auction":
                 if self.world.phase != "AUCTION":
+                    if self.world.phase == "FINISHED":
+                        self._reset_for_new_game_locked()
                     self.world.phase = "AUCTION"
-                    me = self.api.get_me()
-                    self.world.balance = int(me.get("balance", self.world.balance))
-                    self.world.update_from_game_state(self.api.get_game_state(), self.api)
-                    self.world.compute_store_potentials()
-                    log.info(f"Auction started! Balance={self.world.balance}")
+                    entered_auction = True
 
                 rid = data["roundId"]
                 if data.get("status") == "CLOSED":
                     prev_auc = self.world.open_auctions.pop(rid, None)
-                    try:
-                        me = self.api.get_me()
-                        self.world.balance = int(me.get("balance", self.world.balance))
-                    except Exception:
-                        pass
-                    self.world.update_from_game_state(self.api.get_game_state(), self.api)
                     self.world.record_auction_round_result(prev_auc or data)
-                    self._set_initial_auction_prices_locked()
+                    closed_sync_needed = True
                 else:
-                    # Estimate clock skew on freshly opened rounds where endsAtEpochMs == server_now + roundDuration
                     ends_ms = int(data.get("endsAtEpochMs") or 0)
                     round_dur_s = int(self.world.auction_settings.get("roundDurationSeconds", 10) or 10)
+                    date_off = getattr(self.api, "last_server_offset_ms", None)
                     if (
                         ends_ms > 0
                         and rid not in self._seen_auction_rounds
-                        and int(data.get("currentHighBid", 0)) == 0
+                        and int(data.get("currentHighBid", 0)) <= 100
                     ):
                         self._seen_auction_rounds.add(rid)
                         local_now_ms = time.time() * 1000.0
                         est_server_now = ends_ms - round_dur_s * 1000.0
                         sample_offset = est_server_now - local_now_ms
-                        # Only apply clock skew if it's genuine cross-machine drift (>1.5s);
-                        # ignore small negative offsets caused by SSE delivery latency.
-                        if abs(sample_offset) > 1500.0:
+                        agrees_with_date = (
+                            isinstance(date_off, (int, float))
+                            and abs(sample_offset - float(date_off)) < 3500.0
+                        )
+                        subsecond_sample = 100.0 < abs(sample_offset) < 3_600_000.0 and (
+                            not isinstance(date_off, (int, float)) or abs(sample_offset) < 1200.0
+                        )
+                        if agrees_with_date or subsecond_sample:
                             if self.world.clock_offset_ms == 0.0:
                                 self.world.clock_offset_ms = sample_offset
                             else:
                                 self.world.clock_offset_ms = 0.7 * self.world.clock_offset_ms + 0.3 * sample_offset
+                        elif isinstance(date_off, (int, float)):
+                            self.world.clock_offset_ms = float(date_off)
+                    elif self.world.clock_offset_ms == 0.0 and isinstance(date_off, (int, float)):
+                        self.world.clock_offset_ms = float(date_off)
 
                     sname = data.get("storeName")
                     sid = data.get("storeId")
@@ -274,6 +364,49 @@ class SSEListener:
                                 if wz.get("name") == zn and sid not in wz["storeIds"]:
                                     wz["storeIds"].append(sid)
                     self.world.open_auctions[rid] = data
-                    self.auction_strat.decide_and_act()
+                    run_auction_now = True
+
+        if reset_from_finished:
+            try:
+                self.world.load_initial(self.api)
+            except Exception:
+                pass
+
+        if finished_leaderboard is not None:
+            try:
+                gs = self.api.get_game_state()
+                with self.lock:
+                    self.world.update_from_game_state(gs, self.api)
+            except Exception:
+                pass
+            with self.lock:
+                self.world.save_inter_round_memory()
+                log.info(
+                    f"Game finished! NetWorth={self.world.net_worth} | Cash={self.world.balance}"
+                )
+                for idx, row in enumerate(finished_leaderboard, start=1):
+                    tname = row.get("teamName", "")
+                    dname = self.world.team_display_names.get(tname) or tname
+                    marker = " <== us" if tname == self.world.team_name else ""
+                    log.info(f"   {idx}. {dname:<16} score {row.get('score', 0)}{marker}")
+            return True
+
+        if entered_auction:
+            try:
+                me = self.api.get_me()
+                gs = self.api.get_game_state()
+                with self.lock:
+                    self.world.balance = int(me.get("balance", self.world.balance))
+                    self.world.update_from_game_state(gs, self.api)
+                    self.world.compute_store_potentials()
+                    log.info(f"Auction started! Balance={self.world.balance}")
+            except Exception:
+                pass
+
+        if closed_sync_needed:
+            self._sync_after_auction()
+
+        if run_auction_now:
+            self.auction_strat.decide_and_act()
 
         return False

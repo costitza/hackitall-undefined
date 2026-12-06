@@ -1,6 +1,9 @@
+import contextlib
 import logging
 import math
 import re
+import threading
+import time
 from typing import List, Tuple
 
 from api_client import GameAPI
@@ -94,11 +97,19 @@ class BeamTradingStrategy:
          Abundance >=1.0: exact pricePerUnit; demand-proportional multi-store budget split)
     """
 
-    def __init__(self, api: GameAPI, world: WorldState, horizon: int = 5, beam_width: int = 6):
+    def __init__(
+        self,
+        api: GameAPI,
+        world: WorldState,
+        horizon: int = 5,
+        beam_width: int = 6,
+        world_lock: threading.Lock | None = None,
+    ):
         self.api = api
         self.world = world
         self.horizon = horizon
         self.beam_width = beam_width
+        self.world_lock = world_lock
         self.learned_max_dur: int | None = None
         self._duration_probed: bool = False
         self.cancelled_ids: set[int] = set()
@@ -110,6 +121,11 @@ class BeamTradingStrategy:
         self.observed_zone_avg: dict[int, float] = {}
         self.idle_streak: dict[int, int] = {}
         self._optimistic_contracts: list[tuple[int, int, int, int, int, int]] = []
+        self._insufficient_cooldown_until_tick: int = -1
+        self._abort_orders: bool = False
+
+    def _state_lock(self):
+        return self.world_lock if self.world_lock is not None else contextlib.nullcontext()
 
     def _estimate_store_demand(self, st: dict) -> float:
         sid = st["id"]
@@ -123,95 +139,110 @@ class BeamTradingStrategy:
         return max(1.0, min(float(st.get("shelfCapacity", 200)), dem if dem > 0 else 50.0))
 
     def decide_and_act(self):
-        owned = self.world.my_stores()
-        if not owned:
-            return
+        with self._state_lock():
+            if self.world.phase == "FINISHED":
+                return
+            owned = self.world.my_stores()
+            if not owned:
+                return
 
-        # Prune optimistic contracts after 1 tick.
-        self._optimistic_contracts = [
-            oc for oc in self._optimistic_contracts if oc[5] >= self.world.tick - 1
-        ]
+            opt_ttl_ticks = 3 if getattr(self.world, "tick_interval_ms", 1000.0) < 750.0 else 1
+            self._optimistic_contracts = [
+                oc for oc in self._optimistic_contracts if oc[5] >= self.world.tick - opt_ttl_ticks
+            ]
 
-        # Refresh live supplier capacities.
-        try:
-            self.world.suppliers = self.api.get_suppliers()
-        except Exception:
-            pass
+            supply_ratio = self.world.supply_demand_ratio()
+            is_scarcity = supply_ratio < 1.05
+            is_abundance = supply_ratio >= 1.25
 
-        supply_ratio = self.world.supply_demand_ratio()
-        is_scarcity = supply_ratio < 1.05
-        is_abundance = supply_ratio >= 1.25
+            for cid, c in self.world.contracts.items():
+                if cid in self._outcome_seen or (isinstance(cid, int) and cid < 0):
+                    continue
+                end_t = int(c.get("endTick") or 0)
+                dur_t = int(c.get("durationTicks") or 1)
+                sub_t = end_t - dur_t
+                if self.world.tick < sub_t + 1:
+                    continue
+                self._outcome_seen.add(cid)
+                sup_id = c.get("supplierId")
+                if sup_id is not None:
+                    sid_int = int(sup_id)
+                    stuck = 1.0 if c.get("status") == "QUEUED" else 0.0
+                    self.stuck_rate[sid_int] = 0.7 * self.stuck_rate.get(sid_int, 0.0) + 0.3 * stuck
 
-        # Learn supplier queue-stuck rates from contracts that have passed their first activation tick.
-        for cid, c in self.world.contracts.items():
-            if cid in self._outcome_seen:
-                continue
-            end_t = int(c.get("endTick") or 0)
-            dur_t = int(c.get("durationTicks") or 1)
-            sub_t = end_t - dur_t
-            if self.world.tick < sub_t + 1:
-                continue
-            self._outcome_seen.add(cid)
-            sup_id = c.get("supplierId")
-            if sup_id is not None:
-                sid_int = int(sup_id)
-                stuck = 1.0 if c.get("status") == "QUEUED" else 0.0
-                self.stuck_rate[sid_int] = 0.7 * self.stuck_rate.get(sid_int, 0.0) + 0.3 * stuck
+            cancel_candidates: list[tuple[int, dict]] = []
+            for cid, c in list(self.world.contracts.items()):
+                if isinstance(cid, int) and cid < 0:
+                    continue
+                if c.get("status") == "QUEUED" and cid not in self.cancelled_ids:
+                    end_tick = int(c.get("endTick") or 0)
+                    dur_ticks = int(c.get("durationTicks") or 1)
+                    submitted_tick = end_tick - dur_ticks
+                    rem_ticks_left = end_tick - self.world.tick
 
-        # Golden Rule of Cancellations:
-        # In scarcity, NEVER cancel QUEUED unless endTick - currentTick <= 2 AND urgent cash need.
-        for cid, c in list(self.world.contracts.items()):
-            if c.get("status") == "QUEUED" and cid not in self.cancelled_ids:
-                end_tick = int(c.get("endTick") or 0)
-                dur_ticks = int(c.get("durationTicks") or 1)
-                submitted_tick = end_tick - dur_ticks
-                rem_ticks_left = end_tick - self.world.tick
+                    if is_scarcity:
+                        stuck_ticks = self.world.tick - submitted_tick
+                        should_cancel = (rem_ticks_left <= 2 and self.world.balance < 15_000) or (
+                            stuck_ticks >= 2 and (self.world.balance < 12_000 or dur_ticks <= 15)
+                        )
+                    else:
+                        rem_after_now = max(0, rem_ticks_left)
+                        worth_keeping = dur_ticks >= 12 and rem_after_now >= dur_ticks * 0.75
+                        should_cancel = end_tick <= self.world.tick + 1 or (
+                            (self.world.tick - submitted_tick) >= 1 and not worth_keeping
+                        )
 
-                if is_scarcity:
-                    # In scarcity, still cancel a QUEUED contract if it's stuck >=2 ticks and we are cash/stock-starved
-                    stuck_ticks = self.world.tick - submitted_tick
-                    should_cancel = (rem_ticks_left <= 2 and self.world.balance < 15_000) or (
-                        stuck_ticks >= 2 and (self.world.balance < 12_000 or dur_ticks <= 15)
-                    )
-                else:
-                    rem_after_now = max(0, rem_ticks_left)
-                    worth_keeping = dur_ticks >= 12 and rem_after_now >= dur_ticks * 0.75
-                    should_cancel = end_tick <= self.world.tick + 1 or (
-                        (self.world.tick - submitted_tick) >= 1 and not worth_keeping
-                    )
+                    if should_cancel:
+                        cancel_candidates.append((cid, c))
 
-                if should_cancel:
-                    if self.api.cancel_contract(cid):
-                        self.cancelled_ids.add(cid)
-                        rem_ticks = max(0, end_tick - max(self.world.tick, submitted_tick))
-                        c_qty = int(c.get("quantityPerTick") or c.get("qtyPerTick") or 0)
-                        c_price = int(c.get("offeredPrice") or c.get("pricePerUnit") or 0)
-                        if c_qty > 0 and c_price > 0 and rem_ticks > 0:
-                            refund_pct = max(0.0, 1.0 - self.world.cancel_penalty_percent / 100.0)
-                            self.world.balance += int(round(c_qty * c_price * rem_ticks * refund_pct))
-                        sup_id = c.get("supplierId")
-                        if sup_id is not None:
-                            sid_int = int(sup_id)
-                            self.congested_until[sid_int] = self.world.tick + 4
-                            self.supplier_bump[sid_int] = min(3, self.supplier_bump.get(sid_int, 0) + 1)
-                        self.world.contracts.pop(cid, None)
-                        self._optimistic_contracts = [
-                            oc for oc in self._optimistic_contracts
-                            if not (oc[0] == c.get("storeId") and oc[1] == c_qty and oc[4] == end_tick)
-                        ]
-                        log.info(f"[TICK {self.world.tick}] Cancelled QUEUED contract {cid}")
+            ticks_left_pre = max(0, self.world.playing_ticks - self.world.tick)
+            min_floor = max(100, int(self.world.lowest_supplier_price * 5))
+            need_suppliers = (
+                ticks_left_pre >= 3
+                and self.world.balance >= min_floor
+                and self.world.tick >= self._insufficient_cooldown_until_tick
+            ) or not self.world.suppliers
 
-        # Probe server max contract duration once at start of PLAYING ($0 cost, discovers total ticks).
-        if not self._duration_probed and owned and self.world.suppliers and self.world.tick <= 2:
-            self._duration_probed = True
-            if not getattr(self.world, "playing_ticks_explicit", False):
-                probe_sup = min(self.world.suppliers, key=lambda s: s["pricePerUnit"])
-                ok, err = self.api.create_contract(
-                    probe_sup["id"], owned[0]["id"], 1, probe_sup["pricePerUnit"], 1_000_000_000
-                )
-                if not ok and err:
-                    m = re.search(r"limit of (\d+) ticks", err)
-                    if m:
+            probe_args = None
+            if not self._duration_probed and owned and self.world.suppliers and self.world.tick <= 2:
+                self._duration_probed = True
+                if not getattr(self.world, "playing_ticks_explicit", False):
+                    probe_sup = min(self.world.suppliers, key=lambda s: s["pricePerUnit"])
+                    probe_args = (probe_sup["id"], owned[0]["id"], probe_sup["pricePerUnit"])
+
+        for cid, c in cancel_candidates:
+            if self.world.phase == "FINISHED":
+                return
+            if self.api.cancel_contract(cid):
+                with self._state_lock():
+                    self.cancelled_ids.add(cid)
+                    end_tick = int(c.get("endTick") or 0)
+                    dur_ticks = int(c.get("durationTicks") or 1)
+                    submitted_tick = end_tick - dur_ticks
+                    rem_ticks = max(0, end_tick - max(self.world.tick, submitted_tick))
+                    c_qty = int(c.get("quantityPerTick") or c.get("qtyPerTick") or 0)
+                    c_price = int(c.get("offeredPrice") or c.get("pricePerUnit") or 0)
+                    if c_qty > 0 and c_price > 0 and rem_ticks > 0:
+                        refund_pct = max(0.0, 1.0 - self.world.cancel_penalty_percent / 100.0)
+                        self.world.balance += int(round(c_qty * c_price * rem_ticks * refund_pct))
+                    sup_id = c.get("supplierId")
+                    if sup_id is not None:
+                        sid_int = int(sup_id)
+                        self.congested_until[sid_int] = self.world.tick + 4
+                        self.supplier_bump[sid_int] = min(3, self.supplier_bump.get(sid_int, 0) + 1)
+                    self.world.contracts.pop(cid, None)
+                    self._optimistic_contracts = [
+                        oc for oc in self._optimistic_contracts
+                        if not (oc[0] == c.get("storeId") and oc[1] == c_qty and oc[4] == end_tick)
+                    ]
+                    log.info(f"[TICK {self.world.tick}] Cancelled QUEUED contract {cid}")
+
+        if probe_args is not None and self.world.phase != "FINISHED":
+            ok, err = self.api.create_contract(probe_args[0], probe_args[1], 1, probe_args[2], 1_000_000_000)
+            if not ok and err:
+                m = re.search(r"limit of (\d+) ticks", err)
+                if m:
+                    with self._state_lock():
                         max_dur = int(m.group(1))
                         self.learned_max_dur = max_dur
                         frac = max(0.01, float(self.world.max_contract_fraction or 0.1))
@@ -219,142 +250,194 @@ class BeamTradingStrategy:
                         self.world.playing_ticks = est_ticks
                         log.info(f"Probed max contract duration={max_dur} -> estimated playingTicks={est_ticks}")
 
-        if (
-            not getattr(self.world, "playing_ticks_explicit", False)
-            and self.world.phase == "PLAYING"
-            and self.world.tick >= self.world.playing_ticks - 2
-        ):
-            self.world.playing_ticks = self.world.tick + 15
+        if need_suppliers and self.world.phase != "FINISHED":
+            try:
+                fresh_sup = self.api.get_suppliers()
+                with self._state_lock():
+                    self.world.suppliers = fresh_sup
+            except Exception:
+                pass
 
-        ticks_left = max(0, self.world.playing_ticks - self.world.tick)
-        server_max_dur = max(
-            1,
-            min(
-                self.world.playing_ticks,
-                math.floor(self.world.playing_ticks * self.world.max_contract_fraction),
-            ),
-        )
-        if self.learned_max_dur is not None:
-            server_max_dur = min(server_max_dur, self.learned_max_dur)
+        pending_prices: list[tuple[dict, int, int, int, float, float]] = []
+        planned_orders: list[tuple[int, int, int, int]] = []
+        with self._state_lock():
+            if self.world.phase == "FINISHED":
+                return
+            owned = self.world.my_stores()
+            if not owned:
+                return
 
-        # Sort stores by estimated demand descending so the hub store gets stocked first!
-        store_demands = {st["id"]: self._estimate_store_demand(st) for st in owned}
-        owned_sorted = sorted(owned, key=lambda s: store_demands[s["id"]], reverse=True)
-        total_est_demand = max(1.0, sum(store_demands.values()))
-        total_cash_budget = self.world.balance
+            if (
+                not getattr(self.world, "playing_ticks_explicit", False)
+                and self.world.phase == "PLAYING"
+                and self.world.tick >= self.world.playing_ticks - 2
+            ):
+                self.world.playing_ticks = self.world.tick + 15
 
-        cash_survival = (self.world.balance < 15_000) and (self.world.tick <= 20)
-
-        pending_prices: list[tuple[dict, int]] = []
-        live_contracts = sum(
-            1 for c in self.world.contracts.values() if c.get("status") in ("ACTIVE", "QUEUED")
-        )
-
-        for st in owned_sorted:
-            sid = st["id"]
-            sim_state = self._build_sim_store_state(st)
-            eff_cost = self._effective_marginal_cost(sid)
-            store_params = self._build_sim_params(marginal_cost=eff_cost)
-            cheapest_sup_price = int(round(eff_cost))
-
-            zones_base = self._build_sim_zones(sid, st["rating"])
-            self._observe_zone_avg_algebraic(sid, st, zones_base, store_params)
-            zones = self._build_sim_zones(sid, st["rating"])
-
-            prev_obs = self.prev_store_obs.get(sid)
-            cur_inv = int(st.get("inventory", 0))
-            if prev_obs is not None:
-                prev_inv, _, prev_p, prev_deliv = prev_obs
-                if prev_inv > 0 and cur_inv >= prev_inv + prev_deliv:
-                    self.idle_streak[sid] = self.idle_streak.get(sid, 0) + 1
-                else:
-                    self.idle_streak[sid] = 0
-
-            best_price = self._beam_search_price(
-                sim_state, zones, store_params, ticks_left, cash_survival=cash_survival
+            ticks_left = max(0, self.world.playing_ticks - self.world.tick)
+            server_max_dur = max(
+                1,
+                min(
+                    self.world.playing_ticks,
+                    math.floor(self.world.playing_ticks * self.world.max_contract_fraction),
+                ),
             )
-            streak = self.idle_streak.get(sid, 0)
-            if streak >= 2 and cur_inv > 0 and prev_obs is not None and ticks_left > 12:
-                min_safe = max(1, int(math.ceil(eff_cost * 1.10)) + 2)
-                best_price = min(best_price, max(min_safe, prev_obs[2] - 2 * (streak - 1)))
+            if self.learned_max_dur is not None:
+                server_max_dur = min(server_max_dur, self.learned_max_dur)
 
-            pending_prices.append((st, best_price))
-
-            active_deliv = sum(
-                c.qty_per_tick
-                for c in sim_state.contracts
-                if c.status == "ACTIVE" and c.end_tick >= self.world.tick + 1
+            store_demands = {st["id"]: self._estimate_store_demand(st) for st in owned}
+            owned_sorted = sorted(owned, key=lambda s: store_demands[s["id"]], reverse=True)
+            total_est_demand = max(1.0, sum(store_demands.values()))
+            total_cash_budget = self.world.balance
+            cash_survival = (self.world.balance < 15_000) and (self.world.tick <= 20)
+            supply_ratio = self.world.supply_demand_ratio()
+            is_scarcity = supply_ratio < 1.05
+            is_abundance = supply_ratio >= 1.25
+            live_contracts = sum(
+                1 for c in self.world.contracts.values() if c.get("status") in ("ACTIVE", "QUEUED")
             )
-            self.prev_store_obs[sid] = (
-                cur_inv,
-                float(st.get("rating", 3.0)),
-                best_price,
-                active_deliv,
+            live_rtt_p = getattr(self.api, "last_rtt_ms", None)
+            high_rtt_or_fast = (
+                (isinstance(live_rtt_p, (int, float)) and live_rtt_p > 150.0)
+                or getattr(self.world, "tick_interval_ms", 1000.0) < 750.0
             )
+            ceil_r_p = max(1, int(math.ceil(self.world.reservation_price)))
+            cur_tick_snap = self.world.tick
 
-            if ticks_left >= 3 and live_contracts < 220:
-                demand_share = store_demands[sid] / total_est_demand
-                store_budget = min(
-                    self.world.balance,
-                    int(round(total_cash_budget * demand_share)) if len(owned_sorted) > 1 else self.world.balance,
-                )
-
-                if is_scarcity:
-                    # Early game (<80k cash): cap duration at 15 ticks so one QUEUED contract never freezes all cash;
-                    # once cash >= 80k, lock in supplier capacity for server_max_dur (50 ticks).
-                    pref_base_dur = server_max_dur if self.world.balance >= 80_000 else min(server_max_dur, 15)
-                    pref_peak_dur = min(server_max_dur, 15 if ticks_left > 80 else 5)
-                else:
-                    pref_base_dur = (
-                        server_max_dur
-                        if self.world.balance >= 200_000
-                        else (25 if self.world.balance >= 60_000 else 15)
-                    )
-                    pref_peak_dur = 12 if (ticks_left > 80 and self.world.balance >= 40_000) else 5
-
-                base_dur = min(server_max_dur, ticks_left, pref_base_dur)
-                peak_dur = min(server_max_dur, ticks_left, pref_peak_dur)
-
-                base_qty, peak_qty = self._compute_base_and_peak_order(
-                    sim_state, zones, store_params, best_price, ticks_left, base_dur, peak_dur, cheapest_sup_price
-                )
-                if base_qty >= 1 and base_dur >= 2:
-                    spent = self._order_supply(
-                        sid,
-                        base_qty,
-                        base_dur,
-                        max_cash=store_budget,
-                        is_scarcity=is_scarcity,
-                        is_abundance=is_abundance,
-                    )
-                    store_budget = max(0, store_budget - spent)
-                    live_contracts += 1
-                if peak_qty >= 1 and peak_dur >= 2 and store_budget > 0 and live_contracts < 200:
-                    if (
-                        self._order_supply(
-                            sid,
-                            peak_qty,
-                            peak_dur,
-                            max_cash=store_budget,
-                            is_scarcity=is_scarcity,
-                            is_abundance=is_abundance,
-                        )
-                        > 0
-                    ):
-                        live_contracts += 1
-
-        # Pass 2: Apply price updates after supply contracts are submitted.
-        for st, best_price in pending_prices:
-            if best_price != st.get("price"):
+            for st in owned_sorted:
                 sid = st["id"]
-                if self.api.set_price(sid, best_price):
+                sim_state = self._build_sim_store_state(st)
+                eff_cost = self._effective_marginal_cost(sid)
+                store_params = self._build_sim_params(marginal_cost=eff_cost)
+                cheapest_sup_price = int(round(eff_cost))
+
+                zones_base = self._build_sim_zones(sid, st["rating"])
+                self._observe_zone_avg_algebraic(sid, st, zones_base, store_params)
+                zones = self._build_sim_zones(sid, st["rating"])
+
+                prev_obs = self.prev_store_obs.get(sid)
+                cur_inv = int(st.get("inventory", 0))
+                if prev_obs is not None:
+                    prev_inv, _, prev_p, prev_deliv = prev_obs
+                    if prev_inv > 0 and cur_inv >= prev_inv + prev_deliv:
+                        self.idle_streak[sid] = self.idle_streak.get(sid, 0) + 1
+                    else:
+                        self.idle_streak[sid] = 0
+
+                best_price = self._beam_search_price(
+                    sim_state, zones, store_params, ticks_left, cash_survival=cash_survival
+                )
+                streak = self.idle_streak.get(sid, 0)
+                if streak >= 2 and cur_inv > 0 and prev_obs is not None and ticks_left > 12:
+                    min_safe = max(1, int(math.ceil(eff_cost * 1.10)) + 2)
+                    best_price = min(best_price, max(min_safe, prev_obs[2] - 2 * (streak - 1)))
+
+                old_price = int(st.get("price") or 0)
+                if best_price != old_price:
+                    if (
+                        high_rtt_or_fast
+                        and ticks_left > 12
+                        and 0 < old_price < ceil_r_p
+                        and best_price < ceil_r_p
+                        and abs(best_price - old_price) <= 1
+                    ):
+                        best_price = old_price
+                    else:
+                        pending_prices.append(
+                            (
+                                st,
+                                best_price,
+                                cur_inv,
+                                int(st.get("shelfCapacity", 200)),
+                                float(st.get("rating", 3.0)),
+                                self.observed_zone_avg.get(sid, 0.0),
+                            )
+                        )
+
+                active_deliv = sum(
+                    c.qty_per_tick
+                    for c in sim_state.contracts
+                    if c.status == "ACTIVE" and c.end_tick >= self.world.tick + 1
+                )
+                self.prev_store_obs[sid] = (
+                    cur_inv,
+                    float(st.get("rating", 3.0)),
+                    best_price,
+                    active_deliv,
+                )
+
+                if ticks_left >= 3 and live_contracts < 220 and self.world.tick >= self._insufficient_cooldown_until_tick:
+                    demand_share = store_demands[sid] / total_est_demand
+                    store_budget = min(
+                        self.world.balance,
+                        int(round(total_cash_budget * demand_share)) if len(owned_sorted) > 1 else self.world.balance,
+                    )
+
+                    if is_scarcity:
+                        pref_base_dur = server_max_dur if self.world.balance >= 80_000 else min(server_max_dur, 15)
+                        pref_peak_dur = min(server_max_dur, 15 if ticks_left > 80 else 5)
+                    else:
+                        pref_base_dur = (
+                            server_max_dur
+                            if self.world.balance >= 200_000
+                            else (25 if self.world.balance >= 60_000 else 15)
+                        )
+                        pref_peak_dur = 12 if (ticks_left > 80 and self.world.balance >= 40_000) else 5
+
+                    base_dur = min(server_max_dur, ticks_left, pref_base_dur)
+                    peak_dur = min(server_max_dur, ticks_left, pref_peak_dur)
+
+                    base_qty, peak_qty = self._compute_base_and_peak_order(
+                        sim_state, zones, store_params, best_price, ticks_left, base_dur, peak_dur, cheapest_sup_price
+                    )
+                    if base_qty >= 1 and base_dur >= 2:
+                        planned_orders.append((sid, base_qty, base_dur, store_budget))
+                        live_contracts += 1
+                    if peak_qty >= 1 and peak_dur >= 2 and store_budget > 0 and live_contracts < 200:
+                        planned_orders.append((sid, peak_qty, peak_dur, store_budget))
+
+        # Submit supply orders outside world_lock
+        self._abort_orders = False
+        max_orders_submit = 2 if high_rtt_or_fast else 6
+        submit_t0 = time.monotonic()
+        submitted_orders = 0
+        for sid, oqty, odur, obgt in planned_orders:
+            if (
+                self._abort_orders
+                or self.world.phase == "FINISHED"
+                or submitted_orders >= max_orders_submit
+                or (submitted_orders >= 1 and high_rtt_or_fast and (time.monotonic() - submit_t0) > 0.35)
+            ):
+                break
+            spent = self._order_supply(
+                sid,
+                oqty,
+                odur,
+                max_cash=min(obgt, self.world.balance),
+                is_scarcity=is_scarcity,
+                is_abundance=is_abundance,
+                max_submits=max_orders_submit - submitted_orders,
+            )
+            if spent > 0:
+                submitted_orders += 1
+
+        # Pass 2: Apply price updates outside world_lock
+        for st, best_price, cur_inv, shelf_cap, rating_val, zone_avg_disp in pending_prices:
+            if self.world.phase == "FINISHED":
+                return
+            sid = st["id"]
+            if self.api.set_price(sid, best_price):
+                with self._state_lock():
                     st["price"] = best_price
-                    zone_avg_disp = self.observed_zone_avg.get(sid, 0.0)
                     log.info(
-                        f"[TICK {self.world.tick}] Store '{st['name']}': price={best_price} | "
-                        f"inv={st['inventory']}/{st['shelfCapacity']} | rating={st['rating']:.3f} | "
+                        f"[TICK {cur_tick_snap}] Store '{st['name']}': price={best_price} | "
+                        f"inv={cur_inv}/{shelf_cap} | rating={rating_val:.3f} | "
                         f"zone_avg~{zone_avg_disp:.1f}"
                     )
+            elif getattr(self.api, "last_status", None) == 409:
+                with self._state_lock():
+                    self.world.phase = "FINISHED"
+                return
 
     def _effective_marginal_cost(self, sid: int) -> float:
         """Real replacement cost: weighted active contract price or cheapest unblocked supplier."""
@@ -797,76 +880,79 @@ class BeamTradingStrategy:
         max_cash: int | None = None,
         is_scarcity: bool = False,
         is_abundance: bool = False,
+        max_submits: int = 4,
     ) -> int:
         remaining_qty = qty
-        budget_left = self.world.balance if max_cash is None else min(self.world.balance, max_cash)
         total_spent = 0
+        submitted = 0
 
-        queued_mine: dict[int, int] = {}
-        for c in self.world.contracts.values():
-            if c.get("status") == "QUEUED" and int(c.get("contractId") or 0) not in self.cancelled_ids:
-                sid_sup = c.get("supplierId")
-                if sid_sup is not None:
-                    queued_mine[int(sid_sup)] = queued_mine.get(int(sid_sup), 0) + int(
-                        c.get("quantityPerTick") or c.get("qtyPerTick") or 0
-                    )
+        with self._state_lock():
+            budget_left = self.world.balance if max_cash is None else min(self.world.balance, max_cash)
 
-        candidates = []
-        for sup in self.world.suppliers:
-            sup_id = sup["id"]
-            if self.congested_until.get(sup_id, 0) > self.world.tick:
-                continue
-            free_cap = (
-                sup["capacityPerTick"]
-                - sup.get("usedCapacity", 0)
-                - sup.get("queuedQuantity", 0)
-            )
-            if free_cap <= 0:
-                continue
-            cap_ratio = free_cap / max(1, sup["capacityPerTick"])
-            bump = 0
-            if self.world.tick <= 1 and sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
-                # General queuing principle: at tick 0-1 every team starts with inv=0 and hits
-                # the cheapest suppliers simultaneously, so always jump the initial queue.
-                bump = 3 if is_scarcity else 2
-            elif is_abundance:
-                # Abundance: offer strictly pricePerUnit after initial tick 0-1 spike
+            queued_mine: dict[int, int] = {}
+            for c in self.world.contracts.values():
+                if c.get("status") == "QUEUED" and int(c.get("contractId") or 0) not in self.cancelled_ids:
+                    sid_sup = c.get("supplierId")
+                    if sid_sup is not None:
+                        queued_mine[int(sid_sup)] = queued_mine.get(int(sid_sup), 0) + int(
+                            c.get("quantityPerTick") or c.get("qtyPerTick") or 0
+                        )
+
+            candidates = []
+            for sup in self.world.suppliers:
+                sup_id = sup["id"]
+                if self.congested_until.get(sup_id, 0) > self.world.tick:
+                    continue
+                free_cap = (
+                    sup["capacityPerTick"]
+                    - sup.get("usedCapacity", 0)
+                    - sup.get("queuedQuantity", 0)
+                )
+                if free_cap <= 0:
+                    continue
+                cap_ratio = free_cap / max(1, sup["capacityPerTick"])
                 bump = 0
-            elif is_scarcity:
-                # Scarcity: jump the queue decisively (+2/+3) on cheapest suppliers early or when tight
-                if sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
-                    bump = 3 if (self.world.tick <= 2 or cap_ratio < 0.50) else 2
-                elif cap_ratio < 0.50:
-                    bump = 2
+                if self.world.tick <= 1 and sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
+                    bump = 3 if is_scarcity else 2
+                elif is_abundance:
+                    bump = 0
+                elif is_scarcity:
+                    if sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
+                        bump = 3 if (self.world.tick <= 2 or cap_ratio < 0.50) else 2
+                    elif cap_ratio < 0.50:
+                        bump = 2
+                    else:
+                        bump = 1
+                    bump = min(3, max(bump, self.supplier_bump.get(sup_id, 0)))
                 else:
-                    bump = 1
-                bump = min(3, max(bump, self.supplier_bump.get(sup_id, 0)))
-            else:
-                if sup["pricePerUnit"] <= self.world.lowest_supplier_price and cap_ratio < 0.6:
-                    bump = 1
-                elif cap_ratio < 0.4:
-                    bump = 2
-                elif cap_ratio < 0.65:
-                    bump = 1
-                bump = min(3, max(bump, self.supplier_bump.get(sup_id, 0)))
+                    if sup["pricePerUnit"] <= self.world.lowest_supplier_price and cap_ratio < 0.6:
+                        bump = 1
+                    elif cap_ratio < 0.4:
+                        bump = 2
+                    elif cap_ratio < 0.65:
+                        bump = 1
+                    bump = min(3, max(bump, self.supplier_bump.get(sup_id, 0)))
 
-            s_rate = self.stuck_rate.get(sup_id, 0.0)
-            if not is_abundance and s_rate > 0.35 and bump < 3:
-                bump += 1
-            offer_price = sup["pricePerUnit"] + bump
-            mine_q = queued_mine.get(sup_id, 0)
-            spread_risk = 1.0 + 0.15 * mine_q / max(1.0, free_cap + mine_q) + 0.20 * s_rate
-            candidates.append((offer_price * spread_risk, offer_price, -free_cap, sup, free_cap))
+                s_rate = self.stuck_rate.get(sup_id, 0.0)
+                if not is_abundance and s_rate > 0.35 and bump < 3:
+                    bump += 1
+                offer_price = sup["pricePerUnit"] + bump
+                mine_q = queued_mine.get(sup_id, 0)
+                spread_risk = 1.0 + 0.15 * mine_q / max(1.0, free_cap + mine_q) + 0.20 * s_rate
+                candidates.append((offer_price * spread_risk, offer_price, -free_cap, sup, free_cap))
 
-        candidates.sort(key=lambda item: (item[0], item[2]))
+            candidates.sort(key=lambda item: (item[0], item[2]))
+            res_p = self.world.reservation_price
+            ticks_left_cur = self.world.playing_ticks - self.world.tick
+
         for _, offer_price, _, sup, free_cap in candidates:
-            if remaining_qty <= 0 or budget_left <= 0:
+            if remaining_qty <= 0 or budget_left <= 0 or submitted >= max_submits or self.world.phase == "FINISHED":
                 break
             order_qty = min(remaining_qty, free_cap)
             dur = duration
             cost = order_qty * offer_price * dur
 
-            min_dur = 5 if (self.world.playing_ticks - self.world.tick) >= 8 else 2
+            min_dur = 5 if ticks_left_cur >= 8 else 2
             min_dur = min(dur, min_dur)
             if cost > budget_left and dur > min_dur:
                 dur = max(min_dur, min(dur, int(budget_left // max(1, order_qty * offer_price))))
@@ -875,25 +961,60 @@ class BeamTradingStrategy:
                 order_qty = int(budget_left // max(1, offer_price * dur))
                 cost = order_qty * offer_price * dur
 
-            # Skip contracts whose effective delivered unit cost (dur/(dur-1) * offer_price) exceeds R * 0.90
             eff_deliv_cost = offer_price * dur / max(1, dur - 1)
-            if cost <= budget_left and order_qty >= 1 and dur >= 2 and eff_deliv_cost < self.world.reservation_price * 0.90:
+            if cost <= budget_left and order_qty >= 1 and dur >= 2 and eff_deliv_cost < res_p * 0.90:
                 ok, err = self.api.create_contract(sup["id"], store_id, order_qty, offer_price, dur)
                 if ok:
-                    self.world.balance -= cost
-                    budget_left -= cost
-                    total_spent += cost
-                    sup["usedCapacity"] = sup.get("usedCapacity", 0) + order_qty
-                    self._optimistic_contracts.append(
-                        (store_id, order_qty, offer_price, dur, self.world.tick + dur, self.world.tick)
-                    )
-                    remaining_qty -= order_qty
-                    log.info(
-                        f"[CONTRACT] Store {store_id} <- {order_qty} u/tick x {dur} ticks "
-                        f"@ {offer_price} (cost={cost}, cash={self.world.balance})"
-                    )
-                elif "duration" in err.lower() or "cap" in err.lower() or "limit" in err.lower():
-                    self.learned_max_dur = max(2, dur // 2)
-                    log.info(f"Adapted max contract duration to {self.learned_max_dur}")
-                    break
+                    submitted += 1
+                    api_c = getattr(self.api, "last_created_contract", None)
+                    with self._state_lock():
+                        self.world.record_spend(cost)
+                        self.world.record_optimistic_contract(
+                            sup["id"], store_id, order_qty, offer_price, dur, api_contract=api_c
+                        )
+                        budget_left = min(budget_left - cost, self.world.balance)
+                        total_spent += cost
+                        sup["usedCapacity"] = sup.get("usedCapacity", 0) + order_qty
+                        self._optimistic_contracts.append(
+                            (store_id, order_qty, offer_price, dur, self.world.tick + dur, self.world.tick)
+                        )
+                        remaining_qty -= order_qty
+                        log.info(
+                            f"[CONTRACT] Store {store_id} <- {order_qty} u/tick x {dur} ticks "
+                            f"@ {offer_price} (cost={cost}, cash={self.world.balance})"
+                        )
+                else:
+                    err_l = (err or "").lower()
+                    if "wrong_phase" in err_l or "outside_game_map" in err_l:
+                        with self._state_lock():
+                            self.world.phase = "FINISHED"
+                        self._abort_orders = True
+                        break
+                    if "game_reset" in err_l:
+                        try:
+                            gs = self.api.get_game_state()
+                            with self._state_lock():
+                                self.world.update_from_game_state(gs, self.api)
+                        except Exception:
+                            pass
+                        self._abort_orders = True
+                        break
+                    if "insufficient" in err_l:
+                        try:
+                            me = self.api.get_me()
+                            with self._state_lock():
+                                if isinstance(me, dict) and "balance" in me:
+                                    self.world.balance = int(me["balance"])
+                                self._insufficient_cooldown_until_tick = self.world.tick + (
+                                    3 if getattr(self.world, "tick_interval_ms", 1000.0) < 750.0 else 1
+                                )
+                        except Exception:
+                            pass
+                        self._abort_orders = True
+                        break
+                    if "duration" in err_l or "cap" in err_l or "limit" in err_l:
+                        with self._state_lock():
+                            self.learned_max_dur = max(2, dur // 2)
+                            log.info(f"Adapted max contract duration to {self.learned_max_dur}")
+                        break
         return total_spent

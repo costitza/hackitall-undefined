@@ -38,6 +38,7 @@ class SupplyPlanResult:
     used_fallback: bool = False
     status: str = "ok"
     solve_time_ms: float = 0.0
+    committed_deliveries: dict[int, dict[int, int]] | None = None
 
 
 def build_concave_price_segments(
@@ -293,8 +294,8 @@ class RecedingHorizonSupplyPlanner:
 
             cap_ratio = free_cap[1] / max(1, total_cap)
             bump = 0
-            if cur_tick <= 1 and listed_price <= world.lowest_supplier_price + 1:
-                bump = 3 if is_scarcity else 2
+            if cur_tick <= 2 and listed_price <= world.lowest_supplier_price + 2:
+                bump = 3
             elif is_abundance:
                 bump = min(2, bumps.get(sup_id, 0))
             elif is_scarcity:
@@ -320,6 +321,8 @@ class RecedingHorizonSupplyPlanner:
                 bump += 1
             if bump >= 4 and (listed_price + 4) * 1.1 >= world.reservation_price * 0.85:
                 bump = 3
+            if cur_tick <= 2 and is_scarcity and (listed_price + bump) >= world.reservation_price * 0.80:
+                bump = max(0, min(bump, 3))
 
             blocked_until_rel = max(0, congested.get(sup_id, 0) - cur_tick)
             profiles.append(
@@ -371,6 +374,7 @@ class RecedingHorizonSupplyPlanner:
         world,
         owned_stores: list[dict] | None = None,
         store_max_demands: dict[int, float] | None = None,
+        store_target_prices: dict[int, float] | None = None,
         server_max_dur: int | None = None,
         congested_until: dict[int, int] | None = None,
         supplier_bump: dict[int, int] | None = None,
@@ -444,10 +448,13 @@ class RecedingHorizonSupplyPlanner:
 
         min_dur = 5 if ticks_left >= 8 else 2
         is_scarcity_mode = world.supply_demand_ratio() < 1.05
-        if is_scarcity_mode and ticks_left > 15 and world.balance >= 25_000:
-            # In scarcity, avoid short <=15t contracts that get churn-cancelled after 2 ticks in queue
-            durations = sorted({max(2, min(d, server_max_dur)) for d in (20, server_max_dur)})
-        elif ticks_left > 12 and world.balance < 45_000:
+        if ticks_left <= 22:
+            exact_end = max(2, min(server_max_dur, ticks_left))
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, min(10, exact_end), exact_end)})
+        elif is_scarcity_mode and world.balance >= 25_000:
+            # Allow 10t top-ups alongside 20t/server_max_dur in scarcity to avoid locking small top-ups for 20t
+            durations = sorted({max(2, min(d, server_max_dur)) for d in (10, 20, server_max_dur)})
+        elif world.balance < 45_000:
             durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 10, server_max_dur)})
         else:
             durations = sorted({max(2, min(d, server_max_dur)) for d in (min_dur, 15, server_max_dur)})
@@ -484,6 +491,7 @@ class RecedingHorizonSupplyPlanner:
                 sup_profiles=sup_profiles,
                 existing_deliv=existing_deliv,
                 store_max_demands=store_max_demands,
+                store_target_prices=store_target_prices,
                 live_count=live_count,
                 cash_floor=self.cash_floor if cash_floor is None else float(cash_floor),
                 t_start=t_start,
@@ -513,6 +521,7 @@ class RecedingHorizonSupplyPlanner:
         sup_profiles: list[dict],
         existing_deliv: dict[int, list[int]],
         store_max_demands: dict[int, float] | None,
+        store_target_prices: dict[int, float] | None,
         live_count: int,
         cash_floor: float,
         t_start: float,
@@ -520,7 +529,7 @@ class RecedingHorizonSupplyPlanner:
         S = len(owned)
         H = horizon
         SUP = len(sup_profiles)
-        K = 5
+        K = 2
 
         cur_tick = int(world.tick)
         initial_cash = float(world.balance)
@@ -535,9 +544,18 @@ class RecedingHorizonSupplyPlanner:
         store_ids = [int(st["id"]) for st in owned]
 
         ticks_left = max(0, int(world.playing_ticks) - cur_tick)
+        sup_cap_tot = sum(max(0, int(p["free_cap"][1])) for p in sup_profiles)
+        weighted_sup_p = (
+            sum(float(p["offered_price"]) * max(0, int(p["free_cap"][1])) for p in sup_profiles) / sup_cap_tot
+            if sup_cap_tot > 0
+            else lowest_sup
+        )
+        # Rolling mid-game terminal inventory retains ~97% replacement value for balanced safety stock.
+        term_inv_val = lowest_sup if ticks_left <= H else max(lowest_sup, weighted_sup_p * 0.97)
+
         seg_prices_all: list[list[float]] = []
         seg_caps_all: list[list[float]] = []
-        p_low_eff = max(1.0, lowest_sup * 0.55) if ticks_left > 12 else (lowest_sup + 1.0)
+        store_dems_list: list[float] = []
         for idx, st in enumerate(owned):
             sid = store_ids[idx]
             max_dem = (
@@ -545,11 +563,23 @@ class RecedingHorizonSupplyPlanner:
                 if (store_max_demands and sid in store_max_demands)
                 else self._estimate_store_max_demand(world, st)
             )
-            sp, sc = build_concave_price_segments(
-                res_price, lowest_sup, max_dem, num_segments=K, p_low_override=p_low_eff
-            )
-            seg_prices_all.append(sp)
-            seg_caps_all.append(sc)
+            store_dems_list.append(max_dem)
+            if store_target_prices and sid in store_target_prices:
+                p_tgt = float(store_target_prices[sid])
+            else:
+                p_tgt = (res_price + weighted_sup_p) * 0.5
+            p_tgt = max(lowest_sup + 2.0, min(0.85 * res_price, p_tgt))
+
+            q_tgt = min(shelf_caps[idx], max_dem * max(0.05, 1.0 - p_tgt / res_price))
+            p_disc = max(lowest_sup + 2.0, p_tgt * 0.90)
+            q_disc_tot = min(shelf_caps[idx], max_dem * max(0.0, 1.0 - p_disc / res_price))
+            if ticks_left <= 22:
+                q_disc = 0.0
+            else:
+                q_disc = max(0.0, min(q_tgt * 0.08, q_disc_tot - q_tgt))
+
+            seg_prices_all.append([p_tgt, p_disc])
+            seg_caps_all.append([q_tgt, q_disc])
 
         # Row layout:
         #   r_cash0 (1 row)
@@ -559,10 +589,10 @@ class RecedingHorizonSupplyPlanner:
         #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
         buf_targets = [
-            min(0.22 * shelf_caps[i], 0.45 * sum(seg_caps_all[i])) if ticks_left > 12 else 0.0
+            min(0.25 * shelf_caps[i], 0.55 * seg_caps_all[i][0]) if ticks_left > 12 else 0.0
             for i in range(S)
         ]
-        short_penalty = max(2.0, 0.25 * max(1.0, res_price - lowest_sup))
+        short_penalty = max(2.0, 0.25 * max(1.0, res_price - weighted_sup_p))
 
         r_cash0 = 0
         r_cash = 1
@@ -579,22 +609,21 @@ class RecedingHorizonSupplyPlanner:
         col_lb: list[float] = []
         col_ub: list[float] = []
 
-        # 1. q[s, t_idx, k]
-        # During normal play (ticks_left > 12), fulfilling sales grows rating toward 5.0,
-        # giving a positive shadow value per unit sold beyond static monopoly MR=MC.
-        margin_span = max(0.0, res_price - lowest_sup)
+        # 1. q[s, t_idx, k] — target-price revenue in r_cash, rating-growth shadow value in objective
+        margin_span = max(0.0, res_price - weighted_sup_p)
         for s_idx in range(S):
             bal_base = r_bal + s_idx * H
             sp = seg_prices_all[s_idx]
             sc = seg_caps_all[s_idx]
             cur_rat = float(owned[s_idx].get("rating", 3.0) or 3.0)
             rat_gain_factor = min(1.2, max(0.0, (4.85 - cur_rat) / 1.85)) if ticks_left > 12 else 0.0
-            rating_bonus = min(10.0, 0.25 * margin_span) * rat_gain_factor
+            dem_tie = 0.05 * (store_dems_list[s_idx] / (store_dems_list[s_idx] + 100.0))
+            rating_bonus = min(8.0, 0.20 * margin_span) * rat_gain_factor + dem_tie
             for t_idx in range(H):
                 rc = r_cash + t_idx
                 rb = bal_base + t_idx
                 for k in range(K):
-                    col_cost.append(rating_bonus)
+                    col_cost.append(rating_bonus if k == 0 else dem_tie)
                     col_lb.append(0.0)
                     col_ub.append(sc[k])
                     rows.append(rc)
@@ -612,8 +641,8 @@ class RecedingHorizonSupplyPlanner:
             scap = shelf_caps[s_idx]
             for t_idx in range(H):
                 # Tiny holding cost for t_idx < H-1 prevents hoarding 500/600 on one shelf;
-                # terminal inventory keeps liquidation value lowest_sup.
-                inv_val = lowest_sup if t_idx == H - 1 else -0.02
+                # terminal inventory keeps term_inv_val.
+                inv_val = term_inv_val if t_idx == H - 1 else -0.02
                 col_cost.append(inv_val)
                 col_lb.append(0.0)
                 col_ub.append(scap)
@@ -692,9 +721,10 @@ class RecedingHorizonSupplyPlanner:
                         vals.extend([1.0] * n_cap)
 
                         term_rem = (tau + dur - H) if (tau + dur > H) else 0
+                        eff_refund = cancel_refund_rate if ticks_left > H else (cancel_refund_rate * 0.85)
                         # Slight preference for acting at tau=0 rather than procrastinating to tau>=1
                         tau_bias = -0.02 * tau
-                        col_cost.append(term_rem * p_u * cancel_refund_rate + tau_bias)
+                        col_cost.append(term_rem * p_u * eff_refund + tau_bias)
                         col_lb.append(0.0)
                         col_ub.append(float(min(scap, cap_act)))
                         cols_start.append(len(rows))
@@ -884,6 +914,9 @@ class RecedingHorizonSupplyPlanner:
         for (s_idx, u_idx, dur), q_int in qty_ints.items():
             if q_int < 1:
                 continue
+            # Avoid micro 1 u/tick spam on healthy high-demand stores mid-game
+            if q_int == 1 and ticks_left > 12 and seg_caps_all[s_idx][0] >= 25.0 and init_invs[s_idx] > 0:
+                continue
             p_u = sup_profiles[u_idx]["offered_price"]
             eff_deliv_cost = p_u * dur / max(1, dur - 1)
             if eff_deliv_cost >= res_price * 0.95:
@@ -904,9 +937,10 @@ class RecedingHorizonSupplyPlanner:
             )
 
         slots_avail = max(0, self.max_live_contracts - live_count)
-        if len(raw_orders) > slots_avail:
+        max_per_tick = min(slots_avail, 4) if ticks_left > 12 else slots_avail
+        if len(raw_orders) > max_per_tick:
             raw_orders.sort(key=lambda item: item[0], reverse=True)
-            raw_orders = raw_orders[:slots_avail]
+            raw_orders = raw_orders[:max_per_tick]
 
         orders = [item[1] for item in raw_orders]
 
@@ -924,14 +958,19 @@ class RecedingHorizonSupplyPlanner:
         planned_cash[0] = max(0.0, initial_cash - final_t0_spend)
 
         planned_deliveries: dict[int, dict[int, int]] = {}
+        committed_deliveries: dict[int, dict[int, int]] = {}
         for s_idx, sid in enumerate(store_ids):
             scap_int = int(shelf_caps[s_idx])
             ex_arr = existing_deliv[sid]
             s_map: dict[int, int] = {}
+            c_map: dict[int, int] = {}
             for t in range(1, H + 1):
-                tot = ex_arr[t] + final_t0_deliv[s_idx][t] + int(round(future_lp_deliv[s_idx][t]))
+                c_tot = ex_arr[t] + final_t0_deliv[s_idx][t]
+                c_map[cur_tick + t] = min(scap_int, max(0, c_tot))
+                tot = c_tot + int(round(future_lp_deliv[s_idx][t]))
                 s_map[cur_tick + t] = min(scap_int, max(0, tot))
             planned_deliveries[sid] = s_map
+            committed_deliveries[sid] = c_map
 
         return SupplyPlanResult(
             orders=orders,
@@ -940,4 +979,5 @@ class RecedingHorizonSupplyPlanner:
             used_fallback=False,
             status="optimal",
             solve_time_ms=elapsed_ms,
+            committed_deliveries=committed_deliveries,
         )
