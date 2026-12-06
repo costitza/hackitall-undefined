@@ -3,6 +3,7 @@ import http.client
 import json
 import logging
 import socket
+import statistics
 import threading
 import time
 import urllib.parse
@@ -30,6 +31,8 @@ class GameAPI:
         self.api_key = api_key
         self._local = threading.local()
         self.last_server_offset_ms: float | None = None
+        self._date_offset_samples: list[float] = []
+        self.robust_clock_sync: bool = True
         self.last_rtt_ms: float | None = None
         self.last_status: int | None = None
         self.last_created_contract: dict | None = None
@@ -102,7 +105,19 @@ class GameAPI:
                         server_mid_ms = dt.timestamp() * 1000.0 + 500.0
                         local_mid_ms = 0.5 * (t0_ms + t1_ms)
                         sample_off = server_mid_ms - local_mid_ms
-                        if abs(sample_off) > 800.0:
+                        if self.robust_clock_sync:
+                            # Task 1.6: Collect median of Date samples (no >800ms blind spot),
+                            # rejecting high-RTT / extreme-outlier samples.
+                            if self.last_rtt_ms <= 2000.0 and abs(sample_off) < 86_400_000.0:
+                                if len(self._date_offset_samples) >= 3:
+                                    med = statistics.median(self._date_offset_samples)
+                                    if abs(sample_off - med) > 2500.0:
+                                        sample_off = med + (2500.0 if sample_off > med else -2500.0)
+                                self._date_offset_samples.append(sample_off)
+                                if len(self._date_offset_samples) > 15:
+                                    self._date_offset_samples = self._date_offset_samples[-15:]
+                                self.last_server_offset_ms = float(statistics.median(self._date_offset_samples))
+                        elif abs(sample_off) > 800.0:
                             if self.last_server_offset_ms is None:
                                 self.last_server_offset_ms = sample_off
                             else:

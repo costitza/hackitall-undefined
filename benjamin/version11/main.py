@@ -10,7 +10,7 @@ from api_client import GameAPI
 from sse_listener import SSEListener
 from strategies.auction_strategy import AuctionStrategy
 from strategies.beam_trading_strategy import BeamTradingStrategy
-from world_state import DEFAULT_STATE_PATH, WorldState
+from world_state import DEFAULT_STATE_PATH, FeatureFlags, WorldState
 
 logging.basicConfig(
     level=logging.INFO,
@@ -29,12 +29,22 @@ def main():
     parser.add_argument("--name", default="v11", help="Display name set in LOBBY (empty to skip)")
     parser.add_argument("--playing-ticks", type=int, default=0, help="Known total playing ticks (0 = auto-detect)")
     parser.add_argument("--state-file", default=DEFAULT_STATE_PATH, help="Inter-round state JSON file")
+    parser.add_argument("--flags", default="", help="Comma-separated feature flag overrides, e.g. auction_probe_enabled=1,pricing_ab_mode=1")
     args = parser.parse_args()
+
+    flags = FeatureFlags.from_env()
+    if args.flags:
+        overrides = {}
+        for item in args.flags.split(","):
+            if "=" in item:
+                k, v = item.split("=", 1)
+                overrides[k.strip()] = v.strip().lower() in ("1", "true", "yes", "on")
+        flags.apply_overrides(overrides)
 
     api = GameAPI(args.server, args.api_key)
     if args.name:
         api.set_display_name(args.name)
-    world = WorldState(state_file=args.state_file)
+    world = WorldState(state_file=args.state_file, flags=flags)
     if args.playing_ticks > 0:
         world.playing_ticks = args.playing_ticks
         world.playing_ticks_explicit = True

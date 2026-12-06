@@ -69,14 +69,43 @@ def rating_terminal_value(
     current_rating: float = 3.0,
     stocked_ratio: float = 0.0,
     extreme_low_stock_scarcity: bool = False,
+    use_analytic: bool = False,
+    is_capacity_bound: bool = False,
 ) -> float:
     """
-    Shadow value of rating gained by the end of the 5-tick Beam Search horizon.
-    Uses realistic capped horizon and tapers aggressively once rating >= 3.85
-    so high rating is monetized via higher margin rather than perpetual undercutting.
+    Shadow value of rating gained by the end of the Beam Search horizon.
+    When `use_analytic=True` (Task 2.3):
+      - 0 for capacity-bound stores (extra customers cannot be served)
+      - Analytic dCustomers/dr * 1.5 * (1 - p/R) * margin * effective_ticks,
+        capped by achievable rating gain (max ~0.006/tick and ceiling 5.0).
     """
     if ticks_left <= 12 or ticks_left <= horizon:
         return 0.0
+    if use_analytic:
+        if is_capacity_bound or current_rating >= 4.999:
+            return 0.0
+        rem_after_h = max(0, ticks_left - horizon)
+        # Headroom to ceiling 5.0 at max realistic climb rate ~0.006/tick
+        ticks_to_cap = max(0.0, (5.0 - min(5.0, current_rating)) / 0.006)
+        # Discount future ticks modestly when cash-starved or near-empty shelf
+        effective_horizon = min(float(rem_after_h), ticks_to_cap)
+        if cash_survival:
+            effective_horizon *= 0.25
+        elif extreme_low_stock_scarcity and current_rating >= 2.5:
+            effective_horizon *= 0.40
+        elif stocked_ratio < 0.15 and current_rating >= 2.5:
+            effective_horizon *= 0.35
+        # Cap positive rating_gain by achievable gain over horizon (~0.006/tick)
+        max_achievable = min(max(0.0, 5.0 - current_rating), 0.006 * max(1, horizon))
+        eff_gain = min(rating_gain, max_achievable) if rating_gain > 0 else rating_gain
+        return (
+            eff_gain
+            * store_customers_per_rating
+            * demand_per_customer
+            * unit_margin
+            * effective_horizon
+        )
+
     ticks_to_cap = int(max(20.0, (5.0 - min(4.99, current_rating)) / 0.015))
     effective_horizon = min(ticks_left - horizon, 55, ticks_to_cap)
     if cash_survival:
@@ -142,6 +171,12 @@ class BeamTradingStrategy:
         self._outcome_seen: set[int] = set()
         self.prev_store_obs: dict[int, tuple[int, float, int, int]] = {}
         self.observed_zone_avg: dict[int, float] = {}
+        self.zone_avg_eff: dict[int, float] = {}           # Task 2.1: closed-loop EMA zone_avg_eff
+        self.last_delta_rating_obs: dict[int, float] = {}  # Task 2.1/2.2: last observed Δrating
+        self.last_pred_delta_rating: dict[int, float] = {} # Task 2.1: predicted Δrating from sim
+        self.rating_residuals: dict[int, list[float]] = {} # Task 2.1: 20-tick rolling |pred - obs|
+        self.sim_rating_unreliable: dict[int, bool] = {}   # Task 2.1: True if mean residual > 0.003
+        self.last_est_sold: dict[int, int] = {}            # Task 2.1/2.5: sold/tick tracking
         self.idle_streak: dict[int, int] = {}
         self.stockout_streak: dict[int, int] = {}
         self._optimistic_contracts: list[tuple[int, int, int, int, int, int]] = []
@@ -390,20 +425,29 @@ class BeamTradingStrategy:
                 store_max_demands[sid] = base_dem * boost
 
                 p_mid = (res_p + eff_cost) * 0.5
-                p_zone = self.observed_zone_avg.get(sid) or p_mid
+                p_zone = self.zone_avg_eff.get(sid) or self.observed_zone_avg.get(sid) or p_mid
                 cur_rat = float(st.get("rating", 3.0) or 3.0)
-                p_tgt = 0.55 * p_zone + 0.45 * p_mid
-                prev_obs = self.prev_store_obs.get(sid)
-                if cur_inv < shelf_cap * 0.15:
-                    if prev_obs is not None and prev_obs[2] > eff_cost + 3.0:
-                        p_tgt = min(p_tgt, 0.50 * p_tgt + 0.50 * float(prev_obs[2]))
-                elif cur_rat >= 3.85 and cur_inv >= shelf_cap * 0.20:
-                    harvest_frac = min(1.0, (cur_rat - 3.85) / 0.85)
-                    p_harvest = max(p_mid, p_zone + 0.14 * max(0.0, res_p - eff_cost))
-                    p_high = 0.25 * p_zone + 0.75 * p_harvest
-                    p_tgt = (1.0 - harvest_frac) * p_tgt + harvest_frac * p_high
-                if prev_obs is not None and cur_inv >= shelf_cap * 0.25 and prev_obs[2] > eff_cost + 2.0:
-                    p_tgt = 0.55 * p_tgt + 0.45 * float(prev_obs[2])
+                if self.world.flags.pricing_regime_policy and ticks_left > 12:
+                    # Keep MILP demand target aligned with the active pricing regime
+                    if cur_rat < 4.0 and ticks_left > 120:
+                        p_tgt = max(eff_cost + 2.0, p_zone * 0.94)
+                    elif cur_rat >= 4.2 or ticks_left <= 120:
+                        p_tgt = max(p_mid, p_zone * 1.07)
+                    else:
+                        p_tgt = 0.50 * p_zone + 0.50 * p_mid
+                else:
+                    p_tgt = 0.55 * p_zone + 0.45 * p_mid
+                    prev_obs = self.prev_store_obs.get(sid)
+                    if cur_inv < shelf_cap * 0.15:
+                        if prev_obs is not None and prev_obs[2] > eff_cost + 3.0:
+                            p_tgt = min(p_tgt, 0.50 * p_tgt + 0.50 * float(prev_obs[2]))
+                    elif cur_rat >= 3.85 and cur_inv >= shelf_cap * 0.20:
+                        harvest_frac = min(1.0, (cur_rat - 3.85) / 0.85)
+                        p_harvest = max(p_mid, p_zone + 0.14 * max(0.0, res_p - eff_cost))
+                        p_high = 0.25 * p_zone + 0.75 * p_harvest
+                        p_tgt = (1.0 - harvest_frac) * p_tgt + harvest_frac * p_high
+                    if prev_obs is not None and cur_inv >= shelf_cap * 0.25 and prev_obs[2] > eff_cost + 2.0:
+                        p_tgt = 0.55 * p_tgt + 0.45 * float(prev_obs[2])
                 store_target_prices[sid] = max(eff_cost + 2.0, min(res_p * 0.84, p_tgt))
 
             planned_deliveries: dict[int, dict[int, int]] = {st["id"]: {} for st in owned_sorted}
@@ -573,13 +617,14 @@ class BeamTradingStrategy:
             ceil_r_p = max(1, int(math.ceil(self.world.reservation_price)))
             cur_tick_snap = self.world.tick
 
-            for st in owned_sorted:
+            for st_idx, st in enumerate(owned_sorted):
                 sid = st["id"]
                 sim_state = self._build_sim_store_state(st)
                 store_params, zones, eff_cost = store_contexts[sid]
 
                 prev_obs = self.prev_store_obs.get(sid)
                 cur_inv = int(st.get("inventory", 0))
+                shelf_cap = max(1, int(st.get("shelfCapacity", 200)))
                 if prev_obs is not None:
                     prev_inv, _, prev_p, prev_deliv = prev_obs
                     if prev_inv > 0 and cur_inv >= prev_inv + prev_deliv:
@@ -594,13 +639,61 @@ class BeamTradingStrategy:
                     ticks_left,
                     cash_survival=cash_survival,
                     planned_deliveries=planned_deliveries.get(sid),
+                    store_id=sid,
                 )
+
+                # Task 2.2 / 2.5: Per-store regime policy (Invest / Harvest / Capacity-bound / A/B)
+                regime_label = "BEAM"
+                if self.world.flags.pricing_regime_policy and ticks_left > 12 and best_price < ceil_r_p:
+                    reg_price, regime_label = self._apply_regime_policy(
+                        sid=sid,
+                        st=st,
+                        sim_state=sim_state,
+                        zones=zones,
+                        params=store_params,
+                        eff_cost=eff_cost,
+                        ticks_left=ticks_left,
+                        beam_price=best_price,
+                        planned_deliveries=planned_deliveries.get(sid),
+                        store_rank_idx=st_idx,
+                        n_owned=len(owned_sorted),
+                    )
+                    if reg_price is not None:
+                        best_price = reg_price
+
                 streak = self.idle_streak.get(sid, 0)
                 if streak >= 2 and cur_inv > 0 and prev_obs is not None and ticks_left > 12:
                     min_safe = max(1, int(math.ceil(eff_cost)) + 2)
                     best_price = min(best_price, max(min_safe, prev_obs[2] - 2 * (streak - 1)))
 
                 old_price = int(st.get("price") or 0)
+                # Task 2.4: Limit price change to +-2 per tick (outside empty-shelf shield & endgame)
+                if (
+                    self.world.flags.pricing_eff_cost_and_slew
+                    and ticks_left > 12
+                    and old_price > 0
+                    and old_price < ceil_r_p
+                    and best_price < ceil_r_p
+                ):
+                    if best_price > old_price + 2:
+                        best_price = old_price + 2
+                    elif best_price < old_price - 2:
+                        best_price = old_price - 2
+
+                # Task 2.1: Record 1-tick predicted delta rating for residual tracking next tick
+                if self.world.flags.pricing_closed_loop_rating:
+                    next_deliv_1 = sum(
+                        c.qty_per_tick
+                        for c in sim_state.contracts
+                        if c.status == "ACTIVE" and c.end_tick >= sim_state.tick + 1
+                    )
+                    plan_d1 = (planned_deliveries.get(sid) or {}).get(sim_state.tick + 1, 0)
+                    extra_d1 = max(0, int(plan_d1) - next_deliv_1)
+                    pred_nxt = simulate_store_tick(
+                        sim_state, zones, best_price, store_params, extra_delivery=extra_d1
+                    )
+                    self.last_pred_delta_rating[sid] = pred_nxt.rating - sim_state.rating
+
                 if best_price != old_price:
                     if (
                         high_rtt_or_fast
@@ -617,9 +710,10 @@ class BeamTradingStrategy:
                                 st,
                                 best_price,
                                 cur_inv,
-                                int(st.get("shelfCapacity", 200)),
+                                shelf_cap,
                                 float(st.get("rating", 3.0)),
-                                self.observed_zone_avg.get(sid, 0.0),
+                                self.zone_avg_eff.get(sid, self.observed_zone_avg.get(sid, 0.0)),
+                                regime_label,
                             )
                         )
 
@@ -636,17 +730,21 @@ class BeamTradingStrategy:
                 )
 
         # HTTP I/O Phase 3: Price updates (outside world_lock!)
-        for st, best_price, cur_inv, shelf_cap, rating_val, zone_avg_disp in pending_prices:
+        for st, best_price, cur_inv, shelf_cap, rating_val, zone_avg_disp, regime_label in pending_prices:
             if self.world.phase == "FINISHED":
                 return
             sid = st["id"]
             if self.api.set_price(sid, best_price):
                 with self._state_lock():
                     st["price"] = best_price
+                    sold_disp = self.last_est_sold.get(sid, 0)
+                    fill_disp = self.world.store_fulfillment_ema.get(sid, 1.0)
+                    stock_pct = (100.0 * cur_inv / max(1, shelf_cap))
                     log.info(
-                        f"[TICK {cur_tick_snap}] Store '{st['name']}': price={best_price} | "
-                        f"inv={cur_inv}/{shelf_cap} | rating={rating_val:.3f} | "
-                        f"zone_avg~{zone_avg_disp:.1f}"
+                        f"[TICK {cur_tick_snap}] Store '{st['name']}' [{regime_label}]: "
+                        f"price={best_price} (p-avg={best_price - zone_avg_disp:+.1f}) | "
+                        f"inv={cur_inv}/{shelf_cap} ({stock_pct:.0f}%) | sold~{sold_disp} | "
+                        f"fill~{fill_disp:.2f} | rating={rating_val:.3f} | zone_avg_eff~{zone_avg_disp:.1f}"
                     )
             elif getattr(self.api, "last_status", None) == 409:
                 with self._state_lock():
@@ -798,7 +896,7 @@ class BeamTradingStrategy:
             params.lowest_supplier_price + 1.0,
             (params.reservation_price + params.lowest_supplier_price * 1.1) * 0.5,
         )
-        # Prefer exact live competitor prices from zone-stats whenever the server provides them.
+        # Collect live competitor prices from zone-stats whenever the server provides them.
         live_prices: List[float] = []
         for z in self.world.zones.values():
             if sid not in z.get("storeIds", []):
@@ -814,49 +912,121 @@ class BeamTradingStrategy:
                 if p and p > 0:
                     live_prices.append(float(p))
 
-        if live_prices:
-            self.observed_zone_avg[sid] = sum(live_prices) / len(live_prices)
-            return
+        live_avg: float | None = (sum(live_prices) / len(live_prices)) if live_prices else None
+
+        if not self.world.flags.pricing_closed_loop_rating:
+            # Legacy behavior: early return when live prices exist
+            if live_avg is not None:
+                self.observed_zone_avg[sid] = live_avg
+                return
 
         prev = self.prev_store_obs.get(sid)
         if prev is None:
-            self.observed_zone_avg.setdefault(sid, default_avg)
+            init_avg = live_avg if live_avg is not None else default_avg
+            self.observed_zone_avg.setdefault(sid, init_avg)
+            self.zone_avg_eff.setdefault(sid, init_avg)
             return
 
         prev_inv, prev_r, prev_p, prev_deliv = prev
         cur_inv = int(st.get("inventory", 0))
         cur_r = float(st.get("rating", 3.0))
-        if (
-            prev_p <= 0
-            or prev_inv <= 0
-            or cur_inv <= 0
-            or prev_r >= 4.99
-            or cur_r <= 0.51
-            or cur_r >= 4.999
-            or abs(cur_r - prev_r) >= 0.03
-        ):
-            return
+        delta_r_obs = cur_r - prev_r
+        self.last_delta_rating_obs[sid] = delta_r_obs
 
+        # Task 2.1: Compare predicted_Δrating vs observed_Δrating per tick
+        if self.world.flags.pricing_closed_loop_rating and sid in self.last_pred_delta_rating:
+            pred_dr = self.last_pred_delta_rating[sid]
+            resid = abs(delta_r_obs - pred_dr)
+            hist = self.rating_residuals.setdefault(sid, [])
+            hist.append(resid)
+            if len(hist) > 20:
+                del hist[:-20]
+            mean_resid = sum(hist) / len(hist)
+            self.sim_rating_unreliable[sid] = (len(hist) >= 5 and mean_resid > 0.003)
+            log.debug(
+                f"[RATING-CHK] Store {sid}: pred_dr={pred_dr:+.4f} vs obs_dr={delta_r_obs:+.4f} "
+                f"(mean_resid_20={mean_resid:.4f}, unreliable={self.sim_rating_unreliable[sid]})"
+            )
+
+        # Estimate sold units: prefer API unitsSold if available, else avail_prev - cur_inv
         avail_prev = min(int(st.get("shelfCapacity", 500)), prev_inv + max(0, prev_deliv))
-        est_sold = max(1, avail_prev - cur_inv)
-        prev_est = self.observed_zone_avg.get(sid, default_avg)
-        inferred = infer_zone_avg_price(
-            prev_rating=prev_r,
-            new_rating=cur_r,
-            your_price=prev_p,
-            willing_demand=est_sold,
-            units_sold=est_sold,
-            prev_est_zone_avg=prev_est,
-            fulfillment_target=params.fulfillment_target,
-            reward_scale=params.fulfillment_reward_scale,
-            penalty_scale=params.stockout_penalty_scale,
-            delta_scale=params.rating_delta_scale,
+        api_sold = self.world.store_last_units_sold.get(sid)
+        if api_sold is not None and api_sold >= 0:
+            est_sold = int(api_sold)
+        else:
+            est_sold = max(0, avail_prev - cur_inv)
+        self.last_est_sold[sid] = est_sold
+
+        # Estimate willing demand at prev_p & prev_r for fulfillment_adj
+        est_willing = 0
+        if prev_p > 0 and prev_p < params.reservation_price:
+            for z in zones:
+                sum_r = z.rival_rating_sum + prev_r
+                cus = round(z.population * (prev_r / sum_r)) if sum_r > 0 else 0
+                max_d = round(cus * params.demand_per_customer)
+                est_willing += max(0, round(max_d * max(0.0, 1.0 - prev_p / params.reservation_price)))
+        if est_willing > 0:
+            fill_ratio = min(1.0, est_sold / float(est_willing))
+        else:
+            fill_ratio = 1.0 if cur_inv > 0 else 0.0
+        prev_fill = self.world.store_fulfillment_ema.get(sid, fill_ratio)
+        self.world.store_fulfillment_ema[sid] = 0.35 * fill_ratio + 0.65 * prev_fill
+
+        alg_avg: float | None = None
+        can_invert = (
+            prev_p > 0
+            and est_sold > 0
+            and prev_r > params.rating_floor + 0.01
+            and prev_r < params.rating_ceiling - 0.01
+            and cur_r > params.rating_floor + 0.001
+            and cur_r < params.rating_ceiling - 0.001
+            and abs(delta_r_obs) < 0.03
         )
-        clamped = max(params.lowest_supplier_price + 1.0, min(params.reservation_price * 0.85, inferred))
-        self.observed_zone_avg[sid] = clamped
-        for z in self.world.zones.values():
-            if sid in z.get("storeIds", []):
-                self.world.spy_zone_avg[z["id"]] = clamped
+        if can_invert:
+            prev_eff = self.zone_avg_eff.get(sid, self.observed_zone_avg.get(sid, default_avg))
+            inferred = infer_zone_avg_price(
+                prev_rating=prev_r,
+                new_rating=cur_r,
+                your_price=prev_p,
+                willing_demand=max(est_sold, est_willing),
+                units_sold=est_sold,
+                prev_est_zone_avg=prev_eff,
+                fulfillment_target=params.fulfillment_target,
+                reward_scale=params.fulfillment_reward_scale,
+                penalty_scale=params.stockout_penalty_scale,
+                delta_scale=params.rating_delta_scale,
+            )
+            alg_avg = max(params.lowest_supplier_price + 1.0, min(params.reservation_price * 0.85, inferred))
+            # Smooth EMA update on closed-loop effective zone average
+            self.zone_avg_eff[sid] = 0.45 * alg_avg + 0.55 * prev_eff
+
+        if self.world.flags.pricing_closed_loop_rating:
+            eff_cur = self.zone_avg_eff.get(sid)
+            if live_avg is not None and eff_cur is not None:
+                diff = live_avg - eff_cur
+                combined = 0.65 * eff_cur + 0.35 * live_avg
+                self.observed_zone_avg[sid] = combined
+                self.zone_avg_eff[sid] = combined
+                log.debug(
+                    f"[ZONE-AVG] Store {sid}: live={live_avg:.2f}, alg_eff={eff_cur:.2f}, "
+                    f"diff={diff:+.2f} -> combined={combined:.2f}"
+                )
+            elif eff_cur is not None:
+                self.observed_zone_avg[sid] = eff_cur
+            elif live_avg is not None:
+                self.observed_zone_avg[sid] = live_avg
+                self.zone_avg_eff[sid] = live_avg
+            else:
+                self.observed_zone_avg.setdefault(sid, default_avg)
+                self.zone_avg_eff.setdefault(sid, default_avg)
+        elif alg_avg is not None:
+            self.observed_zone_avg[sid] = alg_avg
+
+        final_avg = self.observed_zone_avg.get(sid)
+        if final_avg is not None:
+            for z in self.world.zones.values():
+                if sid in z.get("storeIds", []):
+                    self.world.spy_zone_avg[z["id"]] = final_avg
 
     def _build_sim_zones(self, store_id: int, my_rating: float) -> List[SimZone]:
         res_p = max(2.0, self.world.reservation_price)
@@ -900,11 +1070,19 @@ class BeamTradingStrategy:
             if active_rival_count == 0:
                 rival_avg = 0.0  # No active selling rival in this zone -> no price-comparison penalty!
             else:
-                rival_avg = (
-                    sum(observed_prices) / len(observed_prices)
-                    if observed_prices
-                    else self.world.spy_zone_avg.get(z["id"], base_rival_price)
-                )
+                eff_z_avg = self.zone_avg_eff.get(store_id)
+                if self.world.flags.pricing_closed_loop_rating and eff_z_avg is not None and eff_z_avg > 0:
+                    if observed_prices:
+                        live_z = sum(observed_prices) / len(observed_prices)
+                        rival_avg = 0.65 * eff_z_avg + 0.35 * live_z
+                    else:
+                        rival_avg = eff_z_avg
+                else:
+                    rival_avg = (
+                        sum(observed_prices) / len(observed_prices)
+                        if observed_prices
+                        else self.world.spy_zone_avg.get(z["id"], base_rival_price)
+                    )
                 rival_avg = max(self.world.lowest_supplier_price + 1.0, min(res_p - 1.0, rival_avg))
 
             sim_zones.append(
@@ -1027,11 +1205,23 @@ class BeamTradingStrategy:
         if active_rivals:
             avg_rival = sum(active_rivals) / len(active_rivals)
             cands.add(int(round(avg_rival * 0.88)))
+            cands.add(int(round(avg_rival * 0.93)))
             cands.add(int(round(avg_rival * 0.94)))
             cands.add(int(round(avg_rival)))
+            cands.add(int(round(avg_rival * 1.07)))
             cands.add(int(round(avg_rival * 1.08)))
             cands.add(int(round(avg_rival * 1.16)))
             cands.add(int(round(avg_rival * 1.24)))
+            if self.world.flags.pricing_analytic_rating_value or self.world.flags.pricing_regime_policy:
+                # Task 2.3: explicit harvest (p_high) candidate in beam
+                p_harvest_cand = max(p_profit, avg_rival * 1.07)
+                cands.add(int(round(p_harvest_cand)))
+                cands.add(int(round(max(p_profit, avg_rival * 1.08))))
+
+        if max_dem > state.shelf_capacity and state.shelf_capacity > 0:
+            # Capacity-bound clearing price candidate
+            p_cap_clear = params.reservation_price * max(0.0, 1.0 - (state.shelf_capacity / max_dem))
+            cands.add(int(round(p_cap_clear)))
 
         res_list = sorted({max(min_p, min(max_p, p)) for p in cands})
         # During end-of-game liquidation, include >= R to stop selling if price < min_supplier_price
@@ -1071,12 +1261,27 @@ class BeamTradingStrategy:
         base_willing = round(max_dem * max(0.0, 1.0 - (p_plan / params.reservation_price)))
 
         margin_ratio = (p_plan - est_unit_cost) / max(1.0, est_unit_cost)
+        eff_safety = self.world.supply_safety_factor
+        if self.world.flags.buy_adaptive_safety_stock:
+            # Task 3.x: Reduce safety factor when fulfillment ~1.0 and suppliers have free capacity
+            tot_cap = sum(int(s.get("capacityPerTick", 0) or 0) for s in self.world.suppliers)
+            tot_free = sum(
+                max(0, int(s.get("capacityPerTick", 0) or 0) - int(s.get("usedCapacity", 0) or 0) - int(s.get("queuedQuantity", 0) or 0))
+                for s in self.world.suppliers
+            )
+            free_ratio = (tot_free / tot_cap) if tot_cap > 0 else 0.0
+            fill_ok = (
+                bool(self.world.store_fulfillment_ema)
+                and min(self.world.store_fulfillment_ema.values()) >= 0.96
+            )
+            if fill_ok and free_ratio >= 0.25:
+                eff_safety = min(eff_safety, 1.12)
         buf = 1.0 + 0.22 * min(2.0, max(0.8, margin_ratio))
-        buf = min(buf, self.world.supply_safety_factor + 0.15)
+        buf = min(buf, eff_safety + 0.15)
         if state.inventory == 0:
-            buf = max(buf, self.world.supply_safety_factor + 0.25)
+            buf = max(buf, eff_safety + 0.25)
         elif state.inventory < base_willing * 0.25:
-            buf = max(buf, self.world.supply_safety_factor + 0.10)
+            buf = max(buf, eff_safety + 0.10)
         target_rate = min(state.shelf_capacity, max(10, int(math.ceil(base_willing * buf))))
 
         next_deliv = sum(
@@ -1171,6 +1376,116 @@ class BeamTradingStrategy:
                 best_p = p
         return best_p
 
+    def _apply_regime_policy(
+        self,
+        sid: int,
+        st: dict,
+        sim_state: SimStoreState,
+        zones: List[SimZone],
+        params: SimParams,
+        eff_cost: float,
+        ticks_left: int,
+        beam_price: int,
+        planned_deliveries: dict[int, int] | None = None,
+        store_rank_idx: int = 0,
+        n_owned: int = 1,
+    ) -> tuple[int | None, str]:
+        """
+        Task 2.2 / 2.5: Per-store regime pricing policy:
+          a) Demand-bound & rating < 4.0 & ticks_left > 120 -> INVEST (zone_avg_eff * 0.92..0.95)
+          b) Rating >= 4.2 (or <= 120 ticks left) -> HARVEST (max(p_opt, zone_avg_eff * 1.06..1.08));
+             if rating drops > 0.002/tick, step down 1-2 units.
+          c) Capacity-bound (maxDem(p_opt) > shelfCapacity) -> p = R*(1 - shelf/maxDem), rating value 0.
+          d) Last ~12 ticks -> handled by _endgame_clearing_price before calling this.
+        """
+        res_p = max(2.0, float(params.reservation_price))
+        min_p = max(1, int(math.ceil(eff_cost)) + 2)
+        max_p = max(min_p, int(math.floor(res_p)) - 1)
+
+        next_deliv = sum(
+            c.qty_per_tick
+            for c in sim_state.contracts
+            if c.status == "ACTIVE" and c.end_tick >= sim_state.tick + 1
+        )
+        if planned_deliveries:
+            next_deliv = max(next_deliv, int(planned_deliveries.get(sim_state.tick + 1, 0)))
+        proj_inv = min(sim_state.shelf_capacity, sim_state.inventory + next_deliv)
+        if proj_inv <= 0:
+            return None, "SHIELD"
+
+        max_dem = 0.0
+        for z in zones:
+            sum_r = z.rival_rating_sum + sim_state.rating
+            cus = round(z.population * (sim_state.rating / sum_r)) if sum_r > 0 else 0
+            max_dem += round(cus * params.demand_per_customer)
+
+        p_opt = 0.5 * (res_p + eff_cost)
+        dem_at_popt = max_dem * max(0.0, 1.0 - p_opt / res_p)
+        shelf_cap = max(1, sim_state.shelf_capacity)
+        is_cap_bound = dem_at_popt > shelf_cap
+
+        # (c) Capacity-bound: clear shelf at highest price; rating has 0 value
+        if is_cap_bound and max_dem > 0:
+            p_clear = int(round(res_p * max(0.0, 1.0 - (shelf_cap / max_dem))))
+            return max(min_p, min(max_p, p_clear)), "CAP_BOUND"
+
+        zone_avg = self.zone_avg_eff.get(sid) or self.observed_zone_avg.get(sid) or p_opt
+        cur_r = float(sim_state.rating)
+        stock_frac = sim_state.inventory / float(shelf_cap)
+        obs_dr = self.last_delta_rating_obs.get(sid, 0.0)
+        old_p = int(st.get("price") or 0)
+
+        # Optional A/B mode between our 2 stores in the same round (Task 2.5)
+        force_regime = None
+        if self.world.flags.pricing_ab_mode and n_owned >= 2:
+            force_regime = "AB_INVEST" if (store_rank_idx % 2 == 0) else "AB_HARVEST"
+
+        # (a) INVEST regime: demand-bound, rating < 4.0, ticks_left > 120
+        if force_regime == "AB_INVEST" or (
+            force_regime is None and cur_r < 4.0 and ticks_left > 120
+        ):
+            # If shelf has excess stock (>35%), undercut slightly harder (0.92) to clear & climb;
+            # if already climbing >= +0.005/tick, stay near 0.95 to avoid self-undercutting spiral.
+            if stock_frac > 0.35:
+                mult = 0.92
+            elif obs_dr >= 0.005 or stock_frac < 0.20:
+                mult = 0.95
+            else:
+                mult = 0.94
+            p_inv = int(round(zone_avg * mult))
+            # Never sell below marginal cost + 2
+            p_inv = max(min_p, min(max_p, p_inv))
+            # Protect against severe stockout without spiking above p_opt (avoids MILP starvation loop)
+            if max_dem > 0:
+                willing_inv = max_dem * max(0.0, 1.0 - p_inv / res_p)
+                if proj_inv < willing_inv * 0.80:
+                    p_safe = int(round(res_p * max(0.0, 1.0 - (proj_inv / (0.80 * max_dem)))))
+                    p_inv = max(p_inv, min(max_p, int(round(p_opt)) + 4, p_safe))
+            return p_inv, (force_regime or "INVEST")
+
+        # (b) HARVEST regime: rating >= 4.2 or late-midgame (ticks_left <= 120) or A/B harvest
+        if force_regime == "AB_HARVEST" or (
+            force_regime is None and (cur_r >= 4.2 or ticks_left <= 120)
+        ):
+            p_harv = int(round(max(p_opt, zone_avg * 1.07)))
+            p_harv = max(min_p, min(max_p, p_harv))
+            # Closed-loop guard: if rating is dropping > 0.002/tick, step down 1-2 units
+            if obs_dr < -0.002 and old_p > 0 and old_p < max_p:
+                step_dn = 2 if obs_dr < -0.004 else 1
+                p_harv = min(p_harv, max(min_p, old_p - step_dn))
+            return p_harv, (force_regime or "HARVEST")
+
+        # Transition band (4.0 <= rating < 4.2, ticks_left > 120):
+        # If sim rating is unreliable (residual > 0.003), interpolate smoothly from zone_avg to harvest
+        if self.sim_rating_unreliable.get(sid, False):
+            t_blend = max(0.0, min(1.0, (cur_r - 4.0) / 0.2))
+            p_lo = zone_avg * 0.96
+            p_hi = max(p_opt, zone_avg * 1.07)
+            p_mid_tr = int(round((1.0 - t_blend) * p_lo + t_blend * p_hi))
+            return max(min_p, min(max_p, p_mid_tr)), "TRANSITION_CL"
+
+        return beam_price, "BEAM"
+
     def _beam_search_price(
         self,
         initial: SimStoreState,
@@ -1179,6 +1494,7 @@ class BeamTradingStrategy:
         ticks_left: int,
         cash_survival: bool = False,
         planned_deliveries: dict[int, int] | None = None,
+        store_id: int | None = None,
     ) -> int:
         if ticks_left <= 12:
             return self._endgame_clearing_price(
@@ -1187,9 +1503,15 @@ class BeamTradingStrategy:
 
         horizon = min(self.horizon, max(1, ticks_left))
         is_liquidation = False
+        # Task 2.4: Use eff_cost (params.lowest_supplier_price) in mid-game net-worth evaluation
+        eval_inv_price = (
+            float(params.lowest_supplier_price)
+            if self.world.flags.pricing_eff_cost_and_slew
+            else float(self.world.lowest_supplier_price)
+        )
         eval_params = SimParams(
             reservation_price=params.reservation_price,
-            lowest_supplier_price=float(self.world.lowest_supplier_price),
+            lowest_supplier_price=eval_inv_price,
             demand_per_customer=params.demand_per_customer,
             fulfillment_target=params.fulfillment_target,
             fulfillment_reward_scale=params.fulfillment_reward_scale,
@@ -1201,14 +1523,27 @@ class BeamTradingStrategy:
         )
 
         customers_per_rating = 0.0
+        max_dem_init = 0.0
         for z in zones:
             sum_r = z.rival_rating_sum + initial.rating
             if sum_r > 0:
                 customers_per_rating += z.population * z.rival_rating_sum / (sum_r * sum_r)
+                cus = round(z.population * (initial.rating / sum_r))
+                max_dem_init += round(cus * params.demand_per_customer)
         p_mid = (params.reservation_price + params.lowest_supplier_price) * 0.5
+        is_capacity_bound = (
+            max_dem_init * max(0.0, 1.0 - (p_mid / max(1.0, params.reservation_price)))
+            > initial.shelf_capacity
+        )
         unit_margin = max(
             1.0,
             (p_mid - params.lowest_supplier_price) * max(0.15, 1.0 - (p_mid / max(1.0, params.reservation_price))),
+        )
+        use_analytic_rv = bool(self.world.flags.pricing_analytic_rating_value)
+        sim_unreliable = bool(
+            store_id is not None
+            and self.world.flags.pricing_closed_loop_rating
+            and self.sim_rating_unreliable.get(store_id, False)
         )
 
         beam: List[Tuple[float, SimStoreState, int | None]] = [(0.0, initial, None)]
@@ -1243,7 +1578,7 @@ class BeamTradingStrategy:
                         nxt = simulate_store_tick(st, zones, p, params, extra_delivery=extra_deliv)
                         nw = store_net_worth(nxt, eval_params)
                         tv = 0.0
-                        if not is_liquidation and p >= params.lowest_supplier_price + 2.0:
+                        if not is_liquidation and not sim_unreliable and p >= params.lowest_supplier_price + 2.0:
                             tv = rating_terminal_value(
                                 nxt.rating - initial.rating,
                                 customers_per_rating,
@@ -1255,6 +1590,8 @@ class BeamTradingStrategy:
                                 current_rating=initial.rating,
                                 stocked_ratio=stocked_ratio,
                                 extreme_low_stock_scarcity=extreme_low_stock_scarcity,
+                                use_analytic=use_analytic_rv,
+                                is_capacity_bound=is_capacity_bound,
                             )
                         coarse.append((nw + tv, nxt, p))
                     coarse.sort(key=lambda x: x[0], reverse=True)
@@ -1270,7 +1607,7 @@ class BeamTradingStrategy:
                     nxt = simulate_store_tick(st, zones, p, params, extra_delivery=extra_deliv)
                     nw = store_net_worth(nxt, eval_params)
                     tv = 0.0
-                    if not is_liquidation and p >= params.lowest_supplier_price + 2.0:
+                    if not is_liquidation and not sim_unreliable and p >= params.lowest_supplier_price + 2.0:
                         tv = rating_terminal_value(
                             nxt.rating - initial.rating,
                             customers_per_rating,
@@ -1282,6 +1619,8 @@ class BeamTradingStrategy:
                             current_rating=initial.rating,
                             stocked_ratio=stocked_ratio,
                             extreme_low_stock_scarcity=extreme_low_stock_scarcity,
+                            use_analytic=use_analytic_rv,
+                            is_capacity_bound=is_capacity_bound,
                         )
                     next_beam.append((nw + tv, nxt, p if fp is None else fp))
 
@@ -1331,7 +1670,10 @@ class BeamTradingStrategy:
                 continue
             cap_ratio = free_cap / max(1, sup["capacityPerTick"])
             bump = 0
-            if self.world.tick <= 1 and sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
+            if self.world.flags.buy_abundance_zero_bump and is_abundance and self.world.tick > 2:
+                # Task 3.x: Strictly bump = 0 after tick 2 in abundance (>= 1.25)
+                bump = 0
+            elif self.world.tick <= 1 and sup["pricePerUnit"] <= self.world.lowest_supplier_price + 1:
                 # General queuing principle: at tick 0-1 every team starts with inv=0 and hits
                 # the cheapest suppliers simultaneously, so always jump the initial queue.
                 bump = 3 if is_scarcity else 2
@@ -1359,6 +1701,8 @@ class BeamTradingStrategy:
             s_rate = self.stuck_rate.get(sup_id, 0.0)
             if not is_abundance and s_rate > 0.35 and bump < 3:
                 bump += 1
+            if self.world.flags.buy_abundance_zero_bump and is_abundance and self.world.tick > 2:
+                bump = 0
             offer_price = sup["pricePerUnit"] + bump
             mine_q = queued_mine.get(sup_id, 0)
             spread_risk = 1.0 + 0.15 * mine_q / max(1.0, free_cap + mine_q) + 0.20 * s_rate

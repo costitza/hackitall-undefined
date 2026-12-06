@@ -258,6 +258,9 @@ class RecedingHorizonSupplyPlanner:
         bumps = supplier_bump or {}
         stucks = stuck_rate or {}
 
+        flags = getattr(world, "flags", None)
+        zero_bump_ab = bool(getattr(flags, "buy_abundance_zero_bump", True))
+
         sup_list = (
             list(world.suppliers.values())
             if isinstance(world.suppliers, dict)
@@ -294,7 +297,10 @@ class RecedingHorizonSupplyPlanner:
 
             cap_ratio = free_cap[1] / max(1, total_cap)
             bump = 0
-            if cur_tick <= 2 and listed_price <= world.lowest_supplier_price + 2:
+            if zero_bump_ab and is_abundance and cur_tick > 2:
+                # Task 3.x: Strictly bump = 0 after tick 2 in abundance (>= 1.25)
+                bump = 0
+            elif cur_tick <= 2 and listed_price <= world.lowest_supplier_price + 2:
                 bump = 3
             elif is_abundance:
                 bump = min(2, bumps.get(sup_id, 0))
@@ -317,12 +323,13 @@ class RecedingHorizonSupplyPlanner:
 
             s_rate = stucks.get(sup_id, 0.0)
             max_bump = 2 if is_abundance else (4 if is_scarcity else 3)
-            if s_rate > 0.25 and bump < max_bump:
-                bump += 1
-            if bump >= 4 and (listed_price + 4) * 1.1 >= world.reservation_price * 0.85:
-                bump = 3
-            if cur_tick <= 2 and is_scarcity and (listed_price + bump) >= world.reservation_price * 0.80:
-                bump = max(0, min(bump, 3))
+            if not (zero_bump_ab and is_abundance and cur_tick > 2):
+                if s_rate > 0.25 and bump < max_bump:
+                    bump += 1
+                if bump >= 4 and (listed_price + 4) * 1.1 >= world.reservation_price * 0.85:
+                    bump = 3
+                if cur_tick <= 2 and is_scarcity and (listed_price + bump) >= world.reservation_price * 0.80:
+                    bump = max(0, min(bump, 3))
 
             blocked_until_rel = max(0, congested.get(sup_id, 0) - cur_tick)
             profiles.append(
@@ -593,15 +600,36 @@ class RecedingHorizonSupplyPlanner:
         #   r_ovf   (S * H rows)
         #   r_buf   (S * H rows, safety-stock soft floor)
         #   r_sup   (SUP * H rows)
-        buf_targets = [
-            (
-                min(0.22 * shelf_caps[i], 0.50 * seg_caps_all[i][0])
+        flags = getattr(world, "flags", None)
+        adaptive_safety = bool(getattr(flags, "buy_adaptive_safety_stock", True))
+        analytic_rv = bool(getattr(flags, "pricing_analytic_rating_value", True))
+
+        tot_sup_cap_all = sum(
+            int(s.get("capacityPerTick", 0) or 0)
+            for s in (world.suppliers.values() if isinstance(world.suppliers, dict) else world.suppliers)
+        )
+        free_sup_ratio = (sup_cap_tot / max(1.0, float(tot_sup_cap_all))) if tot_sup_cap_all > 0 else 0.0
+        fill_ema_map = getattr(world, "store_fulfillment_ema", {}) or {}
+
+        buf_targets = []
+        for i in range(S):
+            if ticks_left <= 12:
+                buf_targets.append(0.0)
+                continue
+            sid_i = store_ids[i]
+            fill_i = float(fill_ema_map.get(sid_i, 0.90))
+            if adaptive_safety and fill_i >= 0.96 and free_sup_ratio >= 0.25:
+                # Task 3.x: Leaner safety stock when fulfillment ~1.0 & suppliers have free capacity
+                shelf_buf_frac = 0.10
+                dem_buf_frac = 0.25
+            else:
+                shelf_buf_frac = 0.22
+                dem_buf_frac = 0.50
+            bt = (
+                min(shelf_buf_frac * shelf_caps[i], dem_buf_frac * seg_caps_all[i][0])
                 * max(0.0, min(1.0, 1.0 - max(0.0, init_invs[i] - 0.35 * shelf_caps[i]) / max(1.0, 0.35 * shelf_caps[i])))
             )
-            if ticks_left > 12
-            else 0.0
-            for i in range(S)
-        ]
+            buf_targets.append(bt)
         short_penalty = max(2.0, 0.25 * max(1.0, res_price - weighted_sup_p))
 
         r_cash0 = 0
@@ -626,9 +654,44 @@ class RecedingHorizonSupplyPlanner:
             sp = seg_prices_all[s_idx]
             sc = seg_caps_all[s_idx]
             cur_rat = float(owned[s_idx].get("rating", 3.0) or 3.0)
-            rat_gain_factor = min(1.2, max(0.0, (4.85 - cur_rat) / 1.85)) if ticks_left > 12 else 0.0
             dem_tie = 0.05 * (store_dems_list[s_idx] / (store_dems_list[s_idx] + 100.0))
-            rating_bonus = min(8.0, 0.20 * margin_span) * rat_gain_factor + dem_tie
+            if analytic_rv:
+                # Task 2.3: Analytic dCustomers/dr rating bonus (0 if capacity-bound or near 5.0)
+                is_cap_bound_s = (sc[0] >= shelf_caps[s_idx] - 1e-3)
+                if ticks_left <= 12 or is_cap_bound_s or cur_rat >= 4.999:
+                    rating_bonus = dem_tie
+                else:
+                    sid_s = store_ids[s_idx]
+                    d_cust_dr = 0.0
+                    for z in world.zones.values():
+                        s_ids = z.get("storeIds", [])
+                        if sid_s not in s_ids:
+                            continue
+                        z_stat = world.zone_stats.get(z.get("id")) or world.zone_stats.get(z.get("name")) or {}
+                        rival_r_sum = 0.0
+                        for zs in z_stat.get("stores", []):
+                            z_sid = zs.get("storeId") or zs.get("id")
+                            owner = zs.get("owner") or zs.get("ownerTeam")
+                            if z_sid != sid_s and owner is not None:
+                                rival_r_sum += float(zs.get("rating", 3.0) or 3.0)
+                        if not z_stat.get("stores"):
+                            for other_id in s_ids:
+                                if other_id != sid_s and world.stores.get(other_id, {}).get("owner"):
+                                    rival_r_sum += float(world.stores[other_id].get("rating", 3.0) or 3.0)
+                            if rival_r_sum == 0.0 and len(s_ids) > 1:
+                                rival_r_sum = (len(s_ids) - 1) * 3.0 * 0.85
+                        sum_r = cur_rat + rival_r_sum
+                        if sum_r > 0 and rival_r_sum > 0:
+                            d_cust_dr += float(z.get("population", 0) or 0) * rival_r_sum / (sum_r * sum_r)
+                    ticks_eff = min(float(max(0, ticks_left - H)), max(0.0, (5.0 - cur_rat) / 0.006))
+                    p_t = sp[0]
+                    unit_marg_t = max(0.0, p_t - weighted_sup_p) * max(0.0, 1.0 - p_t / res_price)
+                    val_per_r = d_cust_dr * float(world.demand_per_customer) * unit_marg_t * ticks_eff
+                    dr_per_unit = float(getattr(world, "fulfillment_reward_scale", 0.02)) / max(1.0, sc[0])
+                    rating_bonus = min(8.0, max(0.0, dr_per_unit * val_per_r)) + dem_tie
+            else:
+                rat_gain_factor = min(1.2, max(0.0, (4.85 - cur_rat) / 1.85)) if ticks_left > 12 else 0.0
+                rating_bonus = min(8.0, 0.20 * margin_span) * rat_gain_factor + dem_tie
             for t_idx in range(H):
                 rc = r_cash + t_idx
                 rb = bal_base + t_idx

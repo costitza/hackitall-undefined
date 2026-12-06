@@ -73,6 +73,8 @@ class SSEListener:
             self.auction_strat.world_lock = self.lock
         if getattr(self.trading_strat, "world_lock", None) is None:
             self.trading_strat.world_lock = self.lock
+        if hasattr(self.api, "robust_clock_sync"):
+            self.api.robust_clock_sync = bool(self.world.flags.clock_robust_sync)
 
     def _reset_for_new_game_locked(self):
         self.world.stores.clear()
@@ -280,6 +282,10 @@ class SSEListener:
                         self.world.stores[sid]["rating"] = float(
                             st.get("rating", self.world.stores[sid]["rating"])
                         )
+                        if "unitsSold" in st or "sold" in st:
+                            sold_val = st.get("unitsSold") if "unitsSold" in st else st.get("sold")
+                            if isinstance(sold_val, (int, float)):
+                                self.world.store_last_units_sold[sid] = int(sold_val)
                         if sid == self.world.stores[sid]["id"] and self.world.stores[sid].get("owner") == self.world.team_name:
                             self.world.record_shelf_observation(sid, inv_qty, self.world.stores[sid]["shelfCapacity"])
 
@@ -320,7 +326,16 @@ class SSEListener:
                 rid = data["roundId"]
                 if data.get("status") == "CLOSED":
                     prev_auc = self.world.open_auctions.pop(rid, None)
-                    self.world.record_auction_round_result(prev_auc or data)
+                    merged_auc = dict(prev_auc or {})
+                    merged_auc.update(data)
+                    ends_ms_c = int(merged_auc.get("endsAtEpochMs") or 0)
+                    if ends_ms_c > 0:
+                        self.world.record_auction_close_error(
+                            ends_ms_c,
+                            time.time() * 1000.0,
+                            bid_ms_rem=merged_auc.get("_bid_ms_rem"),
+                        )
+                    self.world.record_auction_round_result(merged_auc)
                     closed_sync_needed = True
                 else:
                     ends_ms = int(data.get("endsAtEpochMs") or 0)
@@ -333,24 +348,52 @@ class SSEListener:
                     ):
                         self._seen_auction_rounds.add(rid)
                         local_now_ms = time.time() * 1000.0
+                        # Compensate for estimated one-way SSE delivery latency (~0.5*RTT, clamped 15..150ms)
+                        rtt_est = getattr(self.api, "last_rtt_ms", None)
+                        sse_lat_ms = (
+                            min(150.0, max(15.0, 0.5 * float(rtt_est)))
+                            if isinstance(rtt_est, (int, float)) and rtt_est > 0
+                            else 40.0
+                        )
                         est_server_now = ends_ms - round_dur_s * 1000.0
-                        sample_offset = est_server_now - local_now_ms
-                        agrees_with_date = (
-                            isinstance(date_off, (int, float))
-                            and abs(sample_offset - float(date_off)) < 3500.0
-                        )
-                        subsecond_sample = 100.0 < abs(sample_offset) < 3_600_000.0 and (
-                            not isinstance(date_off, (int, float)) or abs(sample_offset) < 1200.0
-                        )
-                        if agrees_with_date or subsecond_sample:
-                            if self.world.clock_offset_ms == 0.0:
-                                self.world.clock_offset_ms = sample_offset
-                            else:
-                                self.world.clock_offset_ms = 0.7 * self.world.clock_offset_ms + 0.3 * sample_offset
-                        elif isinstance(date_off, (int, float)):
-                            self.world.clock_offset_ms = float(date_off)
+                        sample_offset = est_server_now - (local_now_ms - sse_lat_ms) if self.world.flags.clock_robust_sync else (est_server_now - local_now_ms)
+                        if self.world.flags.clock_robust_sync:
+                            # Accept sample if within reasonable range (or agrees with Date within 3.5s)
+                            if (
+                                not isinstance(date_off, (int, float))
+                                or abs(sample_offset - float(date_off)) < 3500.0
+                                or abs(sample_offset) < 1500.0
+                            ):
+                                self.world.add_clock_offset_sample(sample_offset)
+                            elif isinstance(date_off, (int, float)):
+                                self.world.add_clock_offset_sample(float(date_off))
+                        else:
+                            agrees_with_date = (
+                                isinstance(date_off, (int, float))
+                                and abs(sample_offset - float(date_off)) < 3500.0
+                            )
+                            subsecond_sample = 100.0 < abs(sample_offset) < 3_600_000.0 and (
+                                not isinstance(date_off, (int, float)) or abs(sample_offset) < 1200.0
+                            )
+                            if agrees_with_date or subsecond_sample:
+                                if self.world.clock_offset_ms == 0.0:
+                                    self.world.clock_offset_ms = sample_offset
+                                else:
+                                    self.world.clock_offset_ms = 0.7 * self.world.clock_offset_ms + 0.3 * sample_offset
+                            elif isinstance(date_off, (int, float)):
+                                self.world.clock_offset_ms = float(date_off)
                     elif self.world.clock_offset_ms == 0.0 and isinstance(date_off, (int, float)):
-                        self.world.clock_offset_ms = float(date_off)
+                        if self.world.flags.clock_robust_sync:
+                            self.world.add_clock_offset_sample(float(date_off))
+                        else:
+                            self.world.clock_offset_ms = float(date_off)
+
+                    # Preserve local tracking fields (_our_cap, _our_last_bid, _bid_ms_rem, _last_rival_bid)
+                    prev_open = self.world.open_auctions.get(rid)
+                    if prev_open:
+                        for priv_k in ("_our_cap", "_our_last_bid", "_bid_ms_rem", "_last_rival_bid"):
+                            if priv_k in prev_open and priv_k not in data:
+                                data[priv_k] = prev_open[priv_k]
 
                     sname = data.get("storeName")
                     sid = data.get("storeId")
