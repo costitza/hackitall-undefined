@@ -88,7 +88,7 @@ class CopySupply(SupplyManager):
     chunk = 16            # cantitate tipică pe contract (mediana la Andrei 2/3: 14–16)
     max_chunk = 30
     short_ticks = 5
-    stock_cover = 1.05    # intrări pe tick ≈ vânzări × atât
+    stock_cover = 1.15    # intrări pe tick ≈ vânzări × atât (v2: era 1.05 -> des „stoc mic” la magazinele bune)
 
     def plan_store(self, sid: int, dec, budget: int) -> int:
         ctx, s = self.ctx, self.ctx.s
@@ -140,7 +140,8 @@ class CopySupply(SupplyManager):
             return got
 
         need = int(math.ceil(demand * self.stock_cover)) - incoming
-        got = sign(min(need, self.chunk * 3), D, only_cheapest=N > 10) if need > 0 else 0
+        # v2: fără plafonul 3 × chunk (48/tick): la un magazin cu cerere 190/tick raftul rămânea gol zeci de tick-uri
+        got = sign(need, D, only_cheapest=N > 10) if need > 0 else 0
         # completare scurtă: doar golul pe tick rămas descoperit, când raftul se golește, cu cel mult jumătate din cash
         gap = demand - incoming - got
         if dec.stock < demand and gap > 0 and D > self.short_ticks:
@@ -180,6 +181,9 @@ class CopySniper(AuctionSniper):
             left = float(r.get("endsAtEpochMs") or 0) - now
             high = int(r.get("currentHighBid") or 0)
             rid = int(r["roundId"])
+            self._left_rounds = sum(1 for st in s.stores.values() if not st.get("owner"))
+            self._need = max_st - len(owned) - len(leading)
+            self._rtt = self.c.latency.pct(0.9, 120.0)
             amt = self.decide(rid, self._pct.get(sid, 1.0), high, left, start, len(owned) + len(leading))
             if amt is None or amt <= high:
                 continue
@@ -198,6 +202,12 @@ class CopySniper(AuctionSniper):
         stil = self.stil
         if stil == 1:                                   # treptat, pas la ~1 s
             cap = start * (0.52 if pct < 0.1 else 0.28 if pct < 0.35 else 0.18 if pct < 0.6 else 0.09)
+            # v2: nu mai luăm primele magazine slabe la 50 (turneu 6529: rating 1,5 și ~25 buc/tick). Sub median
+            # licităm doar când nu mai sunt destule runde ca să ne umplem locurile.
+            must = getattr(self, "_left_rounds", 99) <= getattr(self, "_need", 1) + 2
+            if pct >= 0.5 and not must:
+                return None
+            # (fără snipe în ultima clipă: Andrei urcă treptat, pas la ~1 s, până la plafon)
             if self._next.get(rid, 1e18) < left:        # încă nu e timpul pentru pasul următor
                 return None
             self._next[rid] = left - 1000
