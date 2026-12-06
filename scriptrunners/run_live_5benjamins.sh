@@ -7,38 +7,47 @@ if [[ ! -x "$PYTHON" ]]; then
   PYTHON="python3"
 fi
 
+# Load local secrets if present (git-ignored)
+ENV_FILE="${ENV_FILE:-$ROOT_DIR/scriptrunners/.env.live}"
+if [[ -f "$ENV_FILE" ]]; then
+  set -a
+  # shellcheck disable=SC1090
+  source "$ENV_FILE"
+  set +a
+fi
+
 # ================================================================
-# Server & API Keys (fill in your keys below or pass --key-* args)
+# Server & API Keys (set via scriptrunners/.env.live, env vars, or --key-* args)
 # Leave a key empty ("") to skip launching that bot.
 # ================================================================
-SERVER="${SERVER:-http://192.168.1.149:8081}"
+SERVER="${SERVER:-http://127.0.0.1:8081}"
 TICKS="${TICKS:-500}"
 ROUNDS="${ROUNDS:-0}"          # 0 = autonomous continuous tournament across matches
 ROUND_PAUSE_S="${ROUND_PAUSE_S:-3}"
 NAME_FLAG=""                   # Empty keeps server-assigned team display name (--name "")
 WIPE_MEMORY=1
 
-# Cockson bots (5..10)
-KEY_CCK_V15="${KEY_CCK_V15:-M8x-oP4p6a_IuaJdnwW8lhEM4iLPQ073aiuJohHoWyQ}"
-KEY_CCK_V14="${KEY_CCK_V14:-p6bmxcCi6GiQTwE8tnJMIx4X773qpMNGLPo8wIm0qlQ}"
-KEY_CCK_V13="${KEY_CCK_V13:-pAMnTTNl1vVyDeMYN9vmArc4WZw4n8QVVatSaDj-qys}"
-KEY_CCK_V12="${KEY_CCK_V12:-fiLf2O9DRuQX1-fWKxtZBkbp678FC5Ug0XCtYdxXIb0}"
-KEY_CCK_V9="${KEY_CCK_V9:-hfZyjkQRGzMJVYnkkj5lC9XHAKEMgoY8TeNKOBm8gCE}"
-KEY_CCK_V8="${KEY_CCK_V8:-3PtnCqmv8kUmuzD_3hf7vFLU_eAuEMt7wRO_imavPno}"
+# Cockson bots (5..7: v16, v15, v9)
+KEY_CCK_V16="${KEY_CCK_V16:-}"
+KEY_CCK_V15="${KEY_CCK_V15:-}"
+KEY_CCK_V9="${KEY_CCK_V9:-}"
 
-# Benjamin bots (11..14)
-KEY_V11="${KEY_V11:-RhCbd_CD1LZ1zxW4B77SDnSSmGsHTDiyMvnPJhQeGwc}"
-KEY_V10="${KEY_V10:-dBjVqb2U7mS8MEZ5wD1182aqK_ABwaHyVQCUgwX6i1w}"
-KEY_V9="${KEY_V9:-KizMkahQd9gDaT6JXYyTS28ec4E4acqJIPWLTonTXTU}"
-KEY_V8="${KEY_V8:-WI5aDbOvaBEhF7_EgsaH4omq4Zzolil1ljACb4dGJbc}"
+# Benjamin bots (8..11: v11, v10, v9, v8)
+KEY_V11="${KEY_V11:-}"
+KEY_V10="${KEY_V10:-}"
+KEY_V9="${KEY_V9:-}"
+KEY_V8="${KEY_V8:-}"
 
-# Dragon bots (15..20)
-KEY_ANDREI_C1="${KEY_ANDREI_C1:-KoLQCJqekWvlwWJKdHzz9_crJXRA6OUDljzmfLIOPq8}"
-KEY_STEFAN_C="${KEY_STEFAN_C:-wo_k9L_KX38-ivcfYLtcnyFckRW_VbJlUvcq5b4gJUE}"
-KEY_DIANA_1="${KEY_DIANA_1:-CuGkb0Nw5PL7f3CPHVEJBkY8KC3ZcGIiG-ViyKroq60}"
-KEY_DIANA_2="${KEY_DIANA_2:-zy5vgz5EuMKHlnzpHFlFIbA9UmDuPWs9pa4lA-63XlY}"
-KEY_DRAGON_ALLIN="${KEY_DRAGON_ALLIN:-jxDJjlU6lKNUPv6Pywo3XfgZL01v5ZQmLyRfaW3gtT0}"
-KEY_DRAGON_EARLY="${KEY_DRAGON_EARLY:-7KlmzhWL_2XfvuW_I4UI1g0v176CaBtINcDl8YJf3Fo}"
+# Dragon bots (12..20)
+KEY_ANDREI_C1="${KEY_ANDREI_C1:-}"
+KEY_STEFAN_C="${KEY_STEFAN_C:-}"
+KEY_DIANA_1="${KEY_DIANA_1:-}"
+KEY_DIANA_2="${KEY_DIANA_2:-}"
+KEY_DRAGON_ALLIN="${KEY_DRAGON_ALLIN:-}"
+KEY_DRAGON_EARLY="${KEY_DRAGON_EARLY:-}"
+KEY_DRAGON_BIG_SPENDER="${KEY_DRAGON_BIG_SPENDER:-}"
+KEY_DRAGON_SUPPLY_HOG="${KEY_DRAGON_SUPPLY_HOG:-}"
+KEY_DRAGON_PRICE_WARRIOR="${KEY_DRAGON_PRICE_WARRIOR:-}"
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -46,12 +55,9 @@ while [[ $# -gt 0 ]]; do
     --ticks|--playing-ticks) TICKS="$2"; shift 2 ;;
     --rounds) ROUNDS="$2"; shift 2 ;;
     --round-pause) ROUND_PAUSE_S="$2"; shift 2 ;;
+    --key-cck-v16) KEY_CCK_V16="$2"; shift 2 ;;
     --key-cck-v15) KEY_CCK_V15="$2"; shift 2 ;;
-    --key-cck-v14) KEY_CCK_V14="$2"; shift 2 ;;
-    --key-cck-v13) KEY_CCK_V13="$2"; shift 2 ;;
-    --key-cck-v12) KEY_CCK_V12="$2"; shift 2 ;;
     --key-cck-v9) KEY_CCK_V9="$2"; shift 2 ;;
-    --key-cck-v8) KEY_CCK_V8="$2"; shift 2 ;;
     --key-v11) KEY_V11="$2"; shift 2 ;;
     --key-v10) KEY_V10="$2"; shift 2 ;;
     --key-v9) KEY_V9="$2"; shift 2 ;;
@@ -62,6 +68,9 @@ while [[ $# -gt 0 ]]; do
     --key-diana-2) KEY_DIANA_2="$2"; shift 2 ;;
     --key-dragon-allin) KEY_DRAGON_ALLIN="$2"; shift 2 ;;
     --key-dragon-early) KEY_DRAGON_EARLY="$2"; shift 2 ;;
+    --key-dragon-big-spender) KEY_DRAGON_BIG_SPENDER="$2"; shift 2 ;;
+    --key-dragon-supply-hog) KEY_DRAGON_SUPPLY_HOG="$2"; shift 2 ;;
+    --key-dragon-price-warrior) KEY_DRAGON_PRICE_WARRIOR="$2"; shift 2 ;;
     --keep-memory) WIPE_MEMORY=0; shift ;;
     --set-names) NAME_FLAG="AUTO"; shift ;;
     -h|--help)
@@ -70,7 +79,7 @@ while [[ $# -gt 0 ]]; do
       echo "  --ticks <int>           Playing ticks (default: $TICKS)"
       echo "  --rounds <int>          Number of tournament matches to run (default: $ROUNDS; 0 = continuous)"
       echo "  --round-pause <sec>     Pause in seconds between matches (default: $ROUND_PAUSE_S)"
-      echo "  --key-cck-v15..v8 <key> API keys for Cockson v15, v14, v13, v12, v9, v8"
+      echo "  --key-cck-v16/15/9 <key> API keys for Cockson v16, v15, v9"
       echo "  --key-v11..v8 <key>     API keys for Benjamin v11, v10, v9, v8"
       echo "  --key-andrei-c1 <key>   API key for Andrei copie 1 (--stil 1)"
       echo "  --key-stefan <key>      API key for Stefan copie (--stil 4)"
@@ -111,10 +120,8 @@ if [[ "$WIPE_MEMORY" -eq 1 ]]; then
     "$MEMORY_DIR"/benjamin_v10_live.json \
     "$MEMORY_DIR"/benjamin_v9_live.json \
     "$MEMORY_DIR"/benjamin_v8_live.json \
+    "$MEMORY_DIR"/cockson_v16_live.json \
     "$MEMORY_DIR"/cockson_v15_live.json \
-    "$MEMORY_DIR"/cockson_v14_live.json \
-    "$MEMORY_DIR"/cockson_v13_live.json \
-    "$MEMORY_DIR"/cockson_v12_live.json \
     "$MEMORY_DIR"/cockson_v9_live.json \
     "$MEMORY_DIR"/dragon_andrei_c1_live.json \
     "$MEMORY_DIR"/dragon_stefan_live.json \
@@ -171,7 +178,7 @@ if [[ "$ROUNDS" -eq 0 ]]; then
 fi
 
 echo "================================================================"
-echo " Live Multi-Bot Tournament Launcher (16 bots: Cockson + Benjamin + Dragon)"
+echo " Live Multi-Bot Tournament Launcher (16 bots: Cockson v16/v15/v9 + Benjamin + Dragon)"
 echo " Server:  $SERVER | Ticks: $TICKS | Rounds: $rounds_label | Pause: ${ROUND_PAUSE_S}s"
 echo " Python:  $PYTHON"
 echo " Log:     $LOG_FILE"
@@ -189,7 +196,15 @@ run_round() {
   echo " [TOURNAMENT] Starting Round ${round_idx} ($(date +%H:%M:%S))"
   echo "----------------------------------------------------------------"
 
-  # --- Cockson (5..10) ---
+  # --- Cockson (v16, v15, v9) ---
+  if [[ -n "$KEY_CCK_V16" ]]; then
+    echo "[LAUNCH] cockson-v16"
+    launch_bot "$round_idx" "cockson-v16" "$ROOT_DIR/Cockson/v16/pybot" \
+      "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V16" \
+      --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v16_live.json"
+    launched=$((launched + 1))
+  fi
+
   if [[ -n "$KEY_CCK_V15" ]]; then
     echo "[LAUNCH] cockson-v15"
     launch_bot "$round_idx" "cockson-v15" "$ROOT_DIR/Cockson/v15/pybot" \
@@ -198,43 +213,11 @@ run_round() {
     launched=$((launched + 1))
   fi
 
-  if [[ -n "$KEY_CCK_V14" ]]; then
-    echo "[LAUNCH] cockson-v14"
-    launch_bot "$round_idx" "cockson-v14" "$ROOT_DIR/Cockson/v14/pybot" \
-      "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V14" \
-      --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v14_live.json"
-    launched=$((launched + 1))
-  fi
-
-  if [[ -n "$KEY_CCK_V13" ]]; then
-    echo "[LAUNCH] cockson-v13"
-    launch_bot "$round_idx" "cockson-v13" "$ROOT_DIR/Cockson/v13/pybot" \
-      "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V13" \
-      --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v13_live.json"
-    launched=$((launched + 1))
-  fi
-
-  if [[ -n "$KEY_CCK_V12" ]]; then
-    echo "[LAUNCH] cockson-v12"
-    launch_bot "$round_idx" "cockson-v12" "$ROOT_DIR/Cockson/v12/pybot" \
-      "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V12" \
-      --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v12_live.json"
-    launched=$((launched + 1))
-  fi
-
   if [[ -n "$KEY_CCK_V9" ]]; then
     echo "[LAUNCH] cockson-v9"
     launch_bot "$round_idx" "cockson-v9" "$ROOT_DIR/Cockson/v9/pybot" \
       "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V9" \
       --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v9_live.json"
-    launched=$((launched + 1))
-  fi
-
-  if [[ -n "$KEY_CCK_V8" ]]; then
-    echo "[LAUNCH] cockson-v8"
-    launch_bot "$round_idx" "cockson-v8" "$ROOT_DIR/Cockson/v8/pybot" \
-      "$PYTHON" -u bot.py --server "$SERVER" --api-key="$KEY_CCK_V8" \
-      --playing-ticks "$TICKS"
     launched=$((launched + 1))
   fi
 
@@ -334,6 +317,33 @@ run_round() {
     launch_bot "$round_idx" "dragon-early-grabber" "$ROOT_DIR/dragon" \
       "$PYTHON" -u versiuni/v8/bot.py --params trainer/personas/early-grabber.json \
       --server "$SERVER" --api-key="$KEY_DRAGON_EARLY" --playing-ticks "$TICKS" \
+      --memory ""
+    launched=$((launched + 1))
+  fi
+
+  if [[ -n "$KEY_DRAGON_BIG_SPENDER" ]]; then
+    echo "[LAUNCH] dragon-big-spender"
+    launch_bot "$round_idx" "dragon-big-spender" "$ROOT_DIR/dragon" \
+      "$PYTHON" -u versiuni/v8/bot.py --params trainer/personas/big-spender.json \
+      --server "$SERVER" --api-key="$KEY_DRAGON_BIG_SPENDER" --playing-ticks "$TICKS" \
+      --memory ""
+    launched=$((launched + 1))
+  fi
+
+  if [[ -n "$KEY_DRAGON_SUPPLY_HOG" ]]; then
+    echo "[LAUNCH] dragon-supply-hog"
+    launch_bot "$round_idx" "dragon-supply-hog" "$ROOT_DIR/dragon" \
+      "$PYTHON" -u versiuni/v8/bot.py --params trainer/personas/supply-hog.json \
+      --server "$SERVER" --api-key="$KEY_DRAGON_SUPPLY_HOG" --playing-ticks "$TICKS" \
+      --memory ""
+    launched=$((launched + 1))
+  fi
+
+  if [[ -n "$KEY_DRAGON_PRICE_WARRIOR" ]]; then
+    echo "[LAUNCH] dragon-price-warrior"
+    launch_bot "$round_idx" "dragon-price-warrior" "$ROOT_DIR/dragon" \
+      "$PYTHON" -u versiuni/v8/bot.py --params trainer/personas/price-warrior.json \
+      --server "$SERVER" --api-key="$KEY_DRAGON_PRICE_WARRIOR" --playing-ticks "$TICKS" \
       --memory ""
     launched=$((launched + 1))
   fi

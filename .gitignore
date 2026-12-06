@@ -43,9 +43,16 @@ Thumbs.db
 
 # Logs
 *.log
+scriptrunners/logs/
+
+# Runtime bot memory and state
+scriptrunners/memory/
+dragon_memory.json
+benjamin/version9/benjamin_v9_state.json
 
 # Generated map archives
 *.zip
+scriptrunners/generated_maps/
 
 # Rust build artifacts
 target/
