@@ -138,6 +138,13 @@ class GameState:
             info = self.store_info.setdefault(st["name"], {})
             info.update(id=int(st["id"]), rating=st.get("rating"), owner=st.get("owner"))
             id_to_name[int(st["id"])] = st["name"]
+        if id_to_name:
+            # joc nou pe același proces: uităm magazinele hărții vechi (altfel ocupă sloturi la licitație)
+            cur = set(id_to_name.values())
+            for n in [n for n in self.store_info if n not in cur]:
+                del self.store_info[n]
+            for sid in [sid for sid in self.market if sid not in id_to_name]:
+                del self.market[sid]
         # Serverul nou trimite și storeIds per zonă: știm zonele fiecărui magazin încă dinainte de licitație.
         zones_of: dict[str, list[str]] = {}
         for z in gs.get("zones") or []:

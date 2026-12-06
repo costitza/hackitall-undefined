@@ -191,6 +191,7 @@ class Client:
                 req = urllib.request.Request(self.server + "/stream")
                 req.add_header("X-Api-Key", self.api_key)
                 req.add_header("Accept", "text/event-stream")
+                req.add_header("User-Agent", "spicerush-bot/1.0")  # Cloudflare blochează „Python-urllib” (403)
                 # Heartbeat la 15 s, deci un timeout de citire de 45 s detectează conexiunea moartă.
                 with urllib.request.urlopen(req, timeout=45) as resp:
                     log.info("SSE conectat")

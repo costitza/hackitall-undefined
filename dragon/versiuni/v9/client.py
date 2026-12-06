@@ -187,6 +187,7 @@ class Client:
             try:
                 req = urllib.request.Request(self.server + "/stream")
                 req.add_header("X-Api-Key", self.api_key)
+                req.add_header("User-Agent", "spicerush-bot/1.0")  # Cloudflare blochează „Python-urllib” (403)
                 req.add_header("Accept", "text/event-stream")
                 with urllib.request.urlopen(req, timeout=45, context=ctx) as resp:
                     log.info("SSE conectat")

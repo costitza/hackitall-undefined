@@ -164,6 +164,14 @@ class GameState:
             self.roster = names
         if gs.get("lobbyTeams"):                   # doar în LOBBY: cine e efectiv conectat
             self.lobby_connected = {t["name"] for t in gs["lobbyTeams"] if t.get("connected")}
+        cur_ids = {int(s["id"]) for s in gs.get("stores") or []}
+        if cur_ids:
+            # joc nou pe același proces (--loop): uităm magazinele hărții vechi, altfel le credem ale noastre
+            for sid in [sid for sid in self.stores if sid not in cur_ids]:
+                self.name_to_id.pop(self.stores[sid].get("name"), None)
+                del self.stores[sid]
+            for sid in [sid for sid in self.market if sid not in cur_ids]:
+                del self.market[sid]
         for s in gs.get("stores") or []:
             st = self._store(int(s["id"]), s.get("name"))
             st["rating"] = float(s.get("rating") or 0.0)
