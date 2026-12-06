@@ -65,6 +65,15 @@ LOG_FILE="$LOG_DIR/cockson_maps_20p_${TS}.log"
 ln -sfn "$LOG_FILE" "$LOG_DIR/latest_20p_cockson_maps.log"
 exec > >(tee -a "$LOG_FILE") 2>&1
 
+# Wipe persistent bot memory on every run so each match starts completely fresh
+rm -f \
+  "$MEMORY_DIR"/cockson_*.json \
+  "$MEMORY_DIR"/dragon_*.json \
+  "$MEMORY_DIR"/benjamin_v*.json \
+  "$ROOT_DIR"/benjamin/version*/benjamin_state.json \
+  "$ROOT_DIR"/benjamin/version*/*/benjamin_state.json
+echo "Wiped runner memory files in $MEMORY_DIR"
+
 PIDS=()
 cleanup() {
   echo ""
@@ -80,9 +89,9 @@ trap cleanup EXIT INT TERM
 
 # 20 bots (40 stores):
 #   Dragon (4): v17, v9, v8, v7
-#   Benjamin (4): v9, v8, v7, v10
-#   Cockson (3): v8, v9, v10
-#   Personas (9): dragon/trainer/personas
+#   Benjamin (5): v11, v10, v9, v8, v7
+#   Cockson (4): v11, v10, v9, v8
+#   Personas (7): dragon/trainer/personas
 TEAM_LIST=(
   "benjamin-v9"
   "benjamin-v8"
@@ -100,9 +109,9 @@ TEAM_LIST=(
   "p-patient-top"
   "p-overbidder"
   "p-early-grabber"
-  "p-lean-supply"
-  "p-long-horizon"
+  "benjamin-v11"
   "p-two-mid"
+  "cockson-v11"
   "dragon-v17"
 )
 TEAM_NAMES_CSV="$(IFS=,; echo "${TEAM_LIST[*]}")"
@@ -110,7 +119,7 @@ NUM_PLAYERS="${#TEAM_LIST[@]}"
 
 echo "================================================================"
 echo " 20-Bot Match — Cockson Map Generator (40 Stores)"
-echo " Roster: Benjamin(v9,v8,v7,v10) | Cockson(v8,v9,v10) | Dragon(v17,v9,v8,v7) | 9 Personas"
+echo " Roster: Benjamin(v11,v10,v9,v8,v7) | Cockson(v11,v10,v9,v8) | Dragon(v17,v9,v8,v7) | 7 Personas"
 echo " Config: AUCTION=${AUCTION_SEC}s | COOLDOWN=${BID_COOLDOWN_MS}ms | TICKS=${TICKS} | TICK_MS=${TICK_MS}ms"
 echo " Map:    Cockson/harti_pentru_colegi mod=${MAP_MOD} | marfa=${MARFA} | variat=${VARIAT} | seed=${SEED} | match=${MATCH_NR}"
 echo " Log:    ${LOG_FILE}"
@@ -186,16 +195,18 @@ launch_bot() {
   PIDS+=($!)
 }
 
-# Benjamin (v10, v9, v8, v7)
-launch_bot "benjamin-v9" "$PYTHON" -u "$ROOT_DIR/benjamin/version9/bot/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" --playing-ticks "$TICKS"
-launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "${TEAM_LIST[1]}" --playing-ticks "$TICKS"
+# Benjamin (v11, v10, v9, v8, v7)
+launch_bot "benjamin-v9" "$PYTHON" -u "$ROOT_DIR/benjamin/version9/bot/main.py" --server "$SERVER" --api-key="${KEYS[0]}" --name "${TEAM_LIST[0]}" --playing-ticks "$TICKS" --state-file "$MEMORY_DIR/benjamin_v9.json"
+launch_bot "benjamin-v8" python3 -u "$ROOT_DIR/benjamin/version8/main.py" --server "$SERVER" --api-key="${KEYS[1]}" --name "${TEAM_LIST[1]}" --playing-ticks "$TICKS" --state-file "$MEMORY_DIR/benjamin_v8.json"
 launch_bot "benjamin-v7" "$PYTHON" -u "$ROOT_DIR/benjamin/version7/main.py" --server "$SERVER" --api-key="${KEYS[2]}" --name "${TEAM_LIST[2]}"
-launch_bot "benjamin-v10" "$PYTHON" -u "$ROOT_DIR/benjamin/version10/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" --playing-ticks "$TICKS"
+launch_bot "benjamin-v10" "$PYTHON" -u "$ROOT_DIR/benjamin/version10/main.py" --server "$SERVER" --api-key="${KEYS[3]}" --name "${TEAM_LIST[3]}" --playing-ticks "$TICKS" --state-file "$MEMORY_DIR/benjamin_v10.json"
+launch_bot "benjamin-v11" "$PYTHON" -u "$ROOT_DIR/benjamin/version11/main.py" --server "$SERVER" --api-key="${KEYS[16]}" --name "${TEAM_LIST[16]}" --playing-ticks "$TICKS" --state-file "$MEMORY_DIR/benjamin_v11.json"
 
-# Cockson (v10, v9, v8)
+# Cockson (v11, v10, v9, v8)
 launch_bot "cockson-v8" "$PYTHON" -u "$ROOT_DIR/Cockson/v8/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[4]}" --playing-ticks "$TICKS"
 launch_bot "cockson-v9" "$PYTHON" -u "$ROOT_DIR/Cockson/v9/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[5]}" --playing-ticks "$TICKS"
-launch_bot "cockson-v10" "$PYTHON" -u "$ROOT_DIR/Cockson/v10/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}" --playing-ticks "$TICKS" --memory "$ROOT_DIR/Cockson/v10/memorie_cockson.json"
+launch_bot "cockson-v10" "$PYTHON" -u "$ROOT_DIR/Cockson/v10/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[6]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v10.json"
+launch_bot "cockson-v11" "$PYTHON" -u "$ROOT_DIR/Cockson/v11/pybot/bot.py" --server "$SERVER" --api-key="${KEYS[18]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/cockson_v11.json"
 
 # Dragon (v17, v9, v8, v7)
 launch_bot "dragon-v9" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v9/bot.py" --server "$SERVER" --api-key="${KEYS[7]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v9.json"
@@ -203,21 +214,19 @@ launch_bot "dragon-v8" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v8/bot.py" --serv
 launch_bot "dragon-v7" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v7/bot.py" --server "$SERVER" --api-key="${KEYS[9]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v7.json"
 launch_bot "dragon-v17" "$PYTHON" -u "$ROOT_DIR/dragon/versiuni/v17/bot.py" --server "$SERVER" --api-key="${KEYS[19]}" --playing-ticks "$TICKS" --memory "$MEMORY_DIR/dragon_v17.json"
 
-# 9 Dragon Trainer Personas
-PERSONAS=(
-  "allin-top"
-  "ultra-sniper"
-  "supply-hog"
-  "patient-top"
-  "overbidder"
-  "early-grabber"
-  "lean-supply"
-  "long-horizon"
-  "two-mid"
+# 7 Dragon Trainer Personas (index 16 is benjamin-v11)
+PERSONA_SPECS=(
+  "10:allin-top"
+  "11:ultra-sniper"
+  "12:supply-hog"
+  "13:patient-top"
+  "14:overbidder"
+  "15:early-grabber"
+  "17:two-mid"
 )
-for pidx in "${!PERSONAS[@]}"; do
-  kidx=$((10 + pidx))
-  pname="${PERSONAS[$pidx]}"
+for spec in "${PERSONA_SPECS[@]}"; do
+  kidx="${spec%%:*}"
+  pname="${spec#*:}"
   launch_bot "p-${pname}" "$PYTHON" -u "$ROOT_DIR/dragon/bot.py" \
     --server "$SERVER" --api-key="${KEYS[$kidx]}" --playing-ticks "$TICKS" \
     --params "$ROOT_DIR/dragon/trainer/personas/${pname}.json" --memory=""
