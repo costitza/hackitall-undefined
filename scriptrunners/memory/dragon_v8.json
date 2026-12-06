@@ -1,78 +1,44 @@
 {
-  "price_ratio": 0.08613924050632911,
+  "price_ratio": 0.1370506329113924,
   "rounds": 40,
   "rival_target_bids": {
-    "benjamin-v9": 74270,
-    "p-early-grabber": 82013,
+    "benjamin-v11": 76866,
+    "p-overbidder": 72013,
+    "cockson-v8": 73319,
     "dragon-v9": 82013,
-    "p-price-warrior": 21730,
-    "dragon-v7": 80387,
-    "cockson-v9": 88001,
-    "p-overbidder": 40742,
-    "benjamin-v8": 79048,
-    "p-allin-top": 70591,
-    "benjamin-v10": 81601,
-    "cockson-v8": 76000,
-    "p-lean-supply": 48719,
-    "p-patient-top": 17739,
-    "benjamin-v7": 20204,
-    "p-long-horizon": 21730,
-    "p-two-mid": 85000,
-    "dragon-v17": 87000,
-    "cockson-v10": 93000,
-    "p-supply-hog": 26267,
-    "p-ultra-sniper": 22578
+    "benjamin-v8": 20500,
+    "p-patient-top": 21356,
+    "cockson-v9": 86001,
+    "p-allin-top": 85000,
+    "dragon-v17": 85000,
+    "cockson-v11": 84000
   },
-  "time": 1796494342.3285267,
+  "time": 1796510365.8650706,
   "server": "http://127.0.0.1:8080",
+  "accounting": {
+    "units": 86220,
+    "revenue": 3649042,
+    "discarded": 0,
+    "goods_spent": 2194240,
+    "cancel_loss": 32873.399999999994,
+    "stockout_ticks": 6,
+    "store_ticks": 1000,
+    "min_listed": 18,
+    "stores": 2,
+    "score": 1627642
+  },
   "tuned": {
     "supply_buffer": 0.15,
     "ladder_base_frac": 0.75,
-    "expensive_margin_min": 1.6,
-    "poor_wait": 4,
-    "keep_frac": 0.65,
+    "expensive_margin_min": 1.3,
+    "poor_wait": 3,
+    "keep_frac": 0.75,
     "grab_frac": 0.06
   },
   "history": [
     {
-      "time": 1796487732.5405157,
-      "score": 1395638
-    },
-    {
-      "time": 1796489074.0481677,
-      "score": 857374
-    },
-    {
-      "time": 1796490127.8833728,
-      "score": 2238394
-    },
-    {
-      "time": 1796491128.1071854,
-      "score": 1309559
-    },
-    {
-      "time": 1796492494.6299853,
-      "score": 3220317
-    },
-    {
-      "time": 1796493418.8258674,
-      "score": 1831648
-    },
-    {
-      "time": 1796494342.3285253,
-      "score": 463490
+      "time": 1796510365.8650684,
+      "score": 1627642
     }
-  ],
-  "accounting": {
-    "units": 22231,
-    "revenue": 914084,
-    "discarded": 0,
-    "goods_spent": 580741,
-    "cancel_loss": 7481.400000000001,
-    "stockout_ticks": 1,
-    "store_ticks": 500,
-    "min_listed": 18,
-    "stores": 1,
-    "score": 463490
-  }
+  ]
 }

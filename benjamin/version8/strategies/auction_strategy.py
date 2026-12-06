@@ -1,6 +1,8 @@
+import contextlib
 import logging
 import math
 import random
+import threading
 import time
 
 from api_client import GameAPI
@@ -132,15 +134,21 @@ class AuctionStrategy:
       - Clock-skew-adjusted snipe at 95ms + RTT_p90 (+-15ms jitter)
     """
 
-    def __init__(self, api: GameAPI, world: WorldState):
+    def __init__(self, api: GameAPI, world: WorldState, world_lock: threading.Lock | None = None):
         self.api = api
         self.world = world
+        self.world_lock = world_lock
+        self._rtt_lock = threading.Lock()
         self.last_bid_ts = 0.0
         self._start_cash = 0
         self._rtt_p90_ms: float | None = None
         self._probed_rounds: set[int] = set()
+        self._seen_round_ids: set[int] = set()
         self._total_auction_rounds_est: int = 0
         self._rng = random.Random()
+
+    def _state_lock(self):
+        return self.world_lock if self.world_lock is not None else contextlib.nullcontext()
 
     def _resolve_store_id(self, auc: dict):
         sid = auc.get("storeId")
@@ -154,164 +162,189 @@ class AuctionStrategy:
         return None
 
     def decide_and_act(self):
-        if self.world.balance > self._start_cash:
-            self._start_cash = self.world.balance
-
-        if not self.world.open_auctions:
-            return
-
         if self._rtt_p90_ms is None:
-            self._rtt_p90_ms = min(250.0, max(5.0, measure_rtt_p90_ms(self.api)))
-            log.info(f"Measured RTT_p90={self._rtt_p90_ms:.1f} ms | clock_offset={self.world.clock_offset_ms:.1f} ms")
+            with self._rtt_lock:
+                if self._rtt_p90_ms is None:
+                    measured_rtt = min(450.0, max(5.0, measure_rtt_p90_ms(self.api)))
+                    with self._state_lock():
+                        self._rtt_p90_ms = measured_rtt
+                        if self.world.clock_offset_ms == 0.0:
+                            api_off = getattr(self.api, "last_server_offset_ms", None)
+                            if isinstance(api_off, (int, float)):
+                                self.world.clock_offset_ms = float(api_off)
+                        log.info(
+                            f"Measured RTT_p90={self._rtt_p90_ms:.1f} ms | clock_offset={self.world.clock_offset_ms:.1f} ms"
+                        )
 
-        owned = self.world.my_stores()
-        owned_ids = {st["id"] for st in owned}
-        leading_ids = set()
-        leading_open = 0
-        for a in self.world.open_auctions.values():
-            if a.get("currentLeader") == self.world.team_name:
-                leading_open += 1
-                sid_l = self._resolve_store_id(a)
-                if sid_l:
-                    leading_ids.add(sid_l)
+        bid_request: tuple[int, int] | None = None
+        with self._state_lock():
+            if self.world.balance > self._start_cash:
+                self._start_cash = self.world.balance
 
-        max_stores = int(self.world.auction_settings.get("maxStoresPerTeam", 2) or 2)
-        slots_left = max_stores - len(owned) - leading_open
-        if slots_left <= 0:
-            return
+            if not self.world.open_auctions:
+                return
 
-        cooldown = self.world.auction_settings.get("bidCooldownMs", 500) / 1000.0
-        if time.time() - self.last_bid_ts < cooldown + 0.03:
-            return
+            live_rtt = getattr(self.api, "last_rtt_ms", None)
+            if isinstance(live_rtt, (int, float)) and live_rtt > 0:
+                clamped_rtt = min(450.0, max(5.0, float(live_rtt)))
+                alpha = 0.35 if clamped_rtt > self._rtt_p90_ms else 0.03
+                self._rtt_p90_ms = (1.0 - alpha) * self._rtt_p90_ms + alpha * clamped_rtt
+            if self.world.clock_offset_ms == 0.0:
+                api_off = getattr(self.api, "last_server_offset_ms", None)
+                if isinstance(api_off, (int, float)):
+                    self.world.clock_offset_ms = float(api_off)
 
-        committed = sum(
-            int(a.get("currentHighBid", 0))
-            for a in self.world.open_auctions.values()
-            if a.get("currentLeader") == self.world.team_name
-        )
+            owned = self.world.my_stores()
+            owned_ids = {st["id"] for st in owned}
+            leading_ids = set()
+            leading_open = 0
+            for a in self.world.open_auctions.values():
+                if a.get("currentLeader") == self.world.team_name:
+                    leading_open += 1
+                    sid_l = self._resolve_store_id(a)
+                    if sid_l:
+                        leading_ids.add(sid_l)
 
-        unowned_stores = [st for st in self.world.stores.values() if not st.get("owner")]
-        unowned_count = len(unowned_stores)
-        total_stores = max(len(self.world.stores), unowned_count, 1)
-        if self._total_auction_rounds_est == 0:
-            self._total_auction_rounds_est = total_stores
-        rounds_elapsed_frac = 1.0 - (unowned_count / max(1, self._total_auction_rounds_est))
+            max_stores = int(self.world.auction_settings.get("maxStoresPerTeam", 2) or 2)
+            slots_left = max_stores - len(owned) - leading_open
+            if slots_left <= 0:
+                return
 
-        start_cash = self._start_cash or self.world.balance or 100_000
-        est_playing_ticks = self.world.playing_ticks if self.world.playing_ticks >= 100 else 500
+            cooldown = self.world.auction_settings.get("bidCooldownMs", 500) / 1000.0
+            if time.time() - self.last_bid_ts < cooldown + 0.03:
+                return
 
-        npv_caps, _ = compute_npv_caps(
-            stores=self.world.stores,
-            zones=self.world.zones,
-            wholesale_avg=self.world.wholesale_avg,
-            reservation_price=self.world.reservation_price,
-            balance=start_cash,
-            playing_ticks=est_playing_ticks,
-            demand_per_customer=self.world.demand_per_customer,
-            owned_store_ids=owned_ids | leading_ids,
-            cap_mult=self.world.auction_cap_mult,
-        )
+            committed = sum(
+                int(a.get("currentHighBid", 0))
+                for a in self.world.open_auctions.values()
+                if a.get("currentLeader") == self.world.team_name
+            )
 
-        # Working capital reserve: 18,000 for Slot 1, or ~8,000 once we already own 1 store
-        have_one = (len(owned) + leading_open) >= 1
-        reserve_cash = 8_000 if have_one else min(18_000, int(start_cash * 0.20))
-        cash_avail = self.world.balance - committed - reserve_cash
-        if cash_avail <= 0:
-            return
+            unowned_stores = [st for st in self.world.stores.values() if not st.get("owner")]
+            unowned_count = len(unowned_stores)
+            total_stores = max(len(self.world.stores), unowned_count, 1)
+            if self._total_auction_rounds_est == 0:
+                self._total_auction_rounds_est = total_stores
+            rounds_elapsed_frac = 1.0 - (unowned_count / max(1, self._total_auction_rounds_est))
 
-        # Rival cash cap: never bid more than max_rival_balance + 1
-        max_rival_cash = self.world.max_rival_cash_with_slots(max_stores)
+            start_cash = self._start_cash or self.world.balance or 100_000
+            est_playing_ticks = self.world.playing_ticks if self.world.playing_ticks >= 100 else 500
 
-        now_ms = self.world.server_now_ms()
-        round_dur_s = int(self.world.auction_settings.get("roundDurationSeconds", 10) or 10)
-        snipe_trigger_ms = 125.0 + self._rtt_p90_ms + self._rng.uniform(-15.0, 15.0)
-        snipe_trigger_ms = max(60.0, snipe_trigger_ms)
+            npv_caps, _ = compute_npv_caps(
+                stores=self.world.stores,
+                zones=self.world.zones,
+                wholesale_avg=self.world.wholesale_avg,
+                reservation_price=self.world.reservation_price,
+                balance=start_cash,
+                playing_ticks=est_playing_ticks,
+                demand_per_customer=self.world.demand_per_customer,
+                owned_store_ids=owned_ids | leading_ids,
+                cap_mult=self.world.auction_cap_mult,
+            )
 
-        rem_caps = sorted((npv_caps.get(st.get("id"), 0) for st in unowned_stores), reverse=True)
-        # Slot 1 filter: Top 18% initially; relax to Top 35% after 40% of rounds if still 0 stores
-        slot1_frac = 0.18 if rounds_elapsed_frac < 0.40 else 0.35
-        slot1_cut = 0
-        if rem_caps and not have_one:
-            k_idx = min(len(rem_caps) - 1, max(0, int(len(rem_caps) * slot1_frac) - 1))
-            slot1_cut = rem_caps[k_idx]
+            have_one = (len(owned) + leading_open) >= 1
+            reserve_cash = 8_000 if have_one else min(18_000, int(start_cash * 0.20))
+            cash_avail = self.world.balance - committed - reserve_cash
+            if cash_avail <= 0:
+                return
 
-        # Anti-DNQ: <= 6 rounds remaining and 0 stores owned
-        anti_dnq = (len(owned) + leading_open == 0) and (unowned_count <= 6)
+            max_rival_cash = self.world.max_rival_cash_with_slots(max_stores)
 
-        candidates = sorted(
-            self.world.open_auctions.values(),
-            key=lambda a: (int(a.get("endsAtEpochMs") or 0), -npv_caps.get(self._resolve_store_id(a), 0)),
-        )
-
-        for auc in candidates:
-            if auc.get("currentLeader") == self.world.team_name:
-                continue
-
-            rid = auc["roundId"]
-            sid_auc = self._resolve_store_id(auc)
-            if sid_auc and sid_auc in self.world.stores and auc.get("zoneNames"):
-                if not self.world.stores[sid_auc].get("zoneNames"):
-                    self.world.stores[sid_auc]["zoneNames"] = list(auc["zoneNames"])
-
-            ends_ms = int(auc.get("endsAtEpochMs") or 0)
-            ms_rem = (ends_ms - now_ms) if ends_ms > 0 else 9999
-            if ends_ms > 0 and round_dur_s > 2:
-                window = min(3500, (round_dur_s * 1000) // 2) if round_dur_s > 4 else 1850
-                if ms_rem > window or ms_rem < max(20.0, self._rtt_p90_ms + 10.0):
-                    continue
-                if ms_rem > snipe_trigger_ms and rid in self._probed_rounds:
-                    continue
-
-            store_cap = npv_caps.get(sid_auc, 10_000)
-            high = int(auc.get("currentHighBid", 0))
-            if auc.get("currentLeader") and auc.get("currentLeader") != self.world.team_name:
-                auc["_last_rival_bid"] = high
-
-            if anti_dnq:
-                # Emergency anti-DNQ: bid up to 60% of cash on any remaining store
-                max_bid = min(self.world.balance - committed, int(self.world.balance * 0.60))
-            elif have_one:
-                # Slot 2: stay patient early (<35% rounds) for cheap 4k bargains,
-                # then use full min(store_cap, cash_avail) so we don't miss Slot 2 in 2-store-per-team maps.
-                if rounds_elapsed_frac < 0.35 and unowned_count > 10:
-                    max_bid = min(store_cap, cash_avail, 4_000)
-                else:
-                    max_bid = min(store_cap, cash_avail)
+            now_ms = self.world.server_now_ms()
+            round_dur_s = int(self.world.auction_settings.get("roundDurationSeconds", 10) or 10)
+            if self._rtt_p90_ms >= 120.0:
+                snipe_trigger_ms = min(1250.0, 320.0 + self._rtt_p90_ms * 1.60 + self._rng.uniform(-15.0, 15.0))
+                min_send_ms = max(20.0, self._rtt_p90_ms * 0.35)
             else:
-                # Slot 1 (Hub Target)
-                if slot1_cut > 0 and store_cap < slot1_cut:
+                snipe_trigger_ms = 125.0 + self._rtt_p90_ms + self._rng.uniform(-15.0, 15.0)
+                min_send_ms = max(20.0, self._rtt_p90_ms * 0.45 + 10.0)
+            snipe_trigger_ms = max(60.0, snipe_trigger_ms)
+
+            rem_caps = sorted((npv_caps.get(st.get("id"), 0) for st in unowned_stores), reverse=True)
+            slot1_frac = 0.18 if rounds_elapsed_frac < 0.40 else 0.35
+            slot1_cut = 0
+            if rem_caps and not have_one:
+                k_idx = min(len(rem_caps) - 1, max(0, int(len(rem_caps) * slot1_frac) - 1))
+                slot1_cut = rem_caps[k_idx]
+
+            for a_obs in self.world.open_auctions.values():
+                self._seen_round_ids.add(a_obs["roundId"])
+            anti_dnq = (len(owned) + leading_open == 0) and (
+                unowned_count <= 6 or len(self._seen_round_ids) >= max(14, int(self._total_auction_rounds_est * 0.55))
+            )
+
+            candidates = sorted(
+                self.world.open_auctions.values(),
+                key=lambda a: (int(a.get("endsAtEpochMs") or 0), -npv_caps.get(self._resolve_store_id(a), 0)),
+            )
+
+            for auc in candidates:
+                if auc.get("currentLeader") == self.world.team_name:
                     continue
-                max_bid = min(store_cap, cash_avail)
 
-            if max_rival_cash is not None and max_rival_cash > 0:
-                max_bid = min(max_bid, max_rival_cash + 1)
+                rid = auc["roundId"]
+                sid_auc = self._resolve_store_id(auc)
+                if sid_auc and sid_auc in self.world.stores and auc.get("zoneNames"):
+                    if not self.world.stores[sid_auc].get("zoneNames"):
+                        self.world.stores[sid_auc]["zoneNames"] = list(auc["zoneNames"])
 
-            auc["_our_cap"] = max_bid
-            if max_bid <= 0 or high >= max_bid:
-                continue
+                ends_ms = int(auc.get("endsAtEpochMs") or 0)
+                ms_rem = (ends_ms - now_ms) if ends_ms > 0 else 9999
+                if ends_ms > 0 and round_dur_s > 2:
+                    window = min(3500, (round_dur_s * 1000) // 2) if round_dur_s > 4 else 1850
+                    if ms_rem > window or ms_rem < min_send_ms:
+                        continue
+                    if ms_rem > snipe_trigger_ms and rid in self._probed_rounds:
+                        continue
 
-            step = max(100, min(800, int(max_bid * 0.04)))
-            if ms_rem <= snipe_trigger_ms:
-                # Final snipe: jump decisively up to max_bid
-                if anti_dnq or (not have_one and store_cap >= 50_000):
-                    jump_frac, cap_frac, min_jump = 0.30, 0.40, 2000
+                store_cap = npv_caps.get(sid_auc, 10_000)
+                high = int(auc.get("currentHighBid", 0))
+                if auc.get("currentLeader") and auc.get("currentLeader") != self.world.team_name:
+                    auc["_last_rival_bid"] = high
+
+                if anti_dnq:
+                    max_bid = min(self.world.balance - committed, int(self.world.balance * 0.60))
                 elif have_one:
-                    jump_frac, cap_frac, min_jump = 0.15, 0.35, 300
+                    if rounds_elapsed_frac < 0.35 and unowned_count > 10:
+                        max_bid = min(store_cap, cash_avail, 4_000)
+                    else:
+                        max_bid = min(store_cap, cash_avail)
                 else:
-                    jump_frac, cap_frac, min_jump = 0.22, 0.30, 1200
-                snipe_jump = max(step, min(int(max_bid * cap_frac), max(min_jump, int(high * jump_frac))))
-                offer = min(max_bid, high + snipe_jump)
-            else:
-                # Early probe without revealing max_bid
-                offer = min(max_bid, max(high + step, int(max_bid * 0.25)))
+                    if slot1_cut > 0 and store_cap < slot1_cut:
+                        continue
+                    max_bid = min(store_cap, cash_avail)
 
-            if offer > high and offer <= (self.world.balance - committed):
-                log.info(
-                    f"[AUCTION] Bidding {offer} on '{auc.get('storeName')}' "
-                    f"(high={high}, cap={max_bid}, dnq={anti_dnq}, slot2={have_one}, ms_rem={ms_rem:.0f})"
-                )
-                if ms_rem > snipe_trigger_ms:
-                    self._probed_rounds.add(rid)
-                self.last_bid_ts = time.time()
-                self.api.bid(rid, offer)
-                break
+                if max_rival_cash is not None and max_rival_cash > 0:
+                    max_bid = min(max_bid, max_rival_cash + 1)
+
+                auc["_our_cap"] = max_bid
+                if max_bid <= 0 or high >= max_bid:
+                    continue
+
+                step = max(100, min(800, int(max_bid * 0.04)))
+                is_probe = ms_rem > snipe_trigger_ms
+                if not is_probe:
+                    if anti_dnq or (not have_one and store_cap >= 50_000):
+                        jump_frac, cap_frac, min_jump = 0.30, 0.40, 2000
+                    elif have_one:
+                        jump_frac, cap_frac, min_jump = 0.15, 0.35, 300
+                    else:
+                        jump_frac, cap_frac, min_jump = 0.22, 0.30, 1200
+                    snipe_jump = max(step, min(int(max_bid * cap_frac), max(min_jump, int(high * jump_frac))))
+                    offer = min(max_bid, high + snipe_jump)
+                else:
+                    offer = min(max_bid, max(high + step, int(max_bid * 0.25)))
+
+                if offer > high and offer <= (self.world.balance - committed):
+                    log.info(
+                        f"[AUCTION] Bidding {offer} on '{auc.get('storeName')}' "
+                        f"(high={high}, cap={max_bid}, dnq={anti_dnq}, slot2={have_one}, ms_rem={ms_rem:.0f})"
+                    )
+                    if is_probe:
+                        self._probed_rounds.add(rid)
+                    self.last_bid_ts = time.time()
+                    bid_request = (rid, offer)
+                    break
+
+        if bid_request is not None:
+            self.api.bid(bid_request[0], bid_request[1])

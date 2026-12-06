@@ -1,69 +1,44 @@
 {
-  "price_ratio": 0.08613924050632911,
+  "price_ratio": 0.1370506329113924,
   "rounds": 40,
   "rival_target_bids": {
-    "benjamin-v9": 73470,
-    "p-two-mid": 85000,
-    "cockson-v8": 23881,
-    "dragon-v7": 73470,
-    "p-supply-hog": 21730,
-    "benjamin-v10": 81309,
-    "benjamin-v8": 75145,
-    "p-ultra-sniper": 19913,
-    "dragon-v8": 81675,
-    "benjamin-v7": 14709,
-    "p-patient-top": 15591
+    "benjamin-v11": 76866,
+    "p-overbidder": 30554,
+    "cockson-v8": 73319,
+    "benjamin-v8": 20500,
+    "p-patient-top": 21356,
+    "dragon-v8": 71717,
+    "cockson-v9": 86001,
+    "p-allin-top": 85000,
+    "dragon-v17": 85000,
+    "cockson-v11": 84000
   },
-  "time": 1796494342.3276057,
+  "time": 1796510365.8664584,
   "server": "http://127.0.0.1:8080",
+  "accounting": {
+    "units": 67241,
+    "revenue": 2727779,
+    "discarded": 159,
+    "goods_spent": 1589397.4000000001,
+    "cancel_loss": 43698.4,
+    "stockout_ticks": 5,
+    "store_ticks": 1000,
+    "min_listed": 18,
+    "stores": 2,
+    "score": 1185356
+  },
   "tuned": {
-    "supply_buffer": 0.0735,
-    "ladder_base_frac": 0.55,
-    "expensive_margin_min": 1.6,
-    "poor_wait": 5,
-    "cancel_patience": 1.25,
+    "supply_buffer": 0.15,
+    "ladder_base_frac": 0.75,
+    "expensive_margin_min": 1.4,
+    "poor_wait": 4,
+    "cancel_patience": 1.0,
     "grab_frac": 0.06
   },
   "history": [
     {
-      "time": 1796487732.536341,
-      "score": 1394123
-    },
-    {
-      "time": 1796489074.0481691,
-      "score": 1040536
-    },
-    {
-      "time": 1796490127.9059138,
-      "score": 1353774
-    },
-    {
-      "time": 1796491128.1099691,
-      "score": 1264285
-    },
-    {
-      "time": 1796492494.6272113,
-      "score": 2136393
-    },
-    {
-      "time": 1796493418.8264189,
-      "score": 2088727
-    },
-    {
-      "time": 1796494342.3276048,
-      "score": 1122869
+      "time": 1796510365.8664575,
+      "score": 1185356
     }
-  ],
-  "accounting": {
-    "units": 73609,
-    "revenue": 2928436,
-    "discarded": 594,
-    "goods_spent": 1840079.0000000002,
-    "cancel_loss": 30393.999999999996,
-    "stockout_ticks": 4,
-    "store_ticks": 1000,
-    "min_listed": 18,
-    "stores": 2,
-    "score": 1122869
-  }
+  ]
 }
